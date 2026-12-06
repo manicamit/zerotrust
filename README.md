@@ -67,6 +67,7 @@ not chown), it keeps running as root and logs a warning rather than lose the aud
 | Toxic flow | `ZT_FLOW` | high-impact action after instructions were found in data -> human approval |
 | Output | `ZT_OUTPUT` | flag (MONITOR) or neutralise instruction-like text before the agent reads it |
 | Step-up policy | `ZT_STEPUP` | how medium findings map to STEP_UP (minimal / balanced / generous) |
+| Run budgets | `ZT_RUN_SOFT_LIMIT`, `ZT_RUN_HARD_LIMIT` | runaway loops: past 200 calls high-impact actions need a human, past 1,000 every call is refused |
 
 Policy: [`policies/policy.yaml`](policies/policy.yaml), human-readable, hot-reloaded (validated before it replaces
 the running policy; every reload is audited). Threat model: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).

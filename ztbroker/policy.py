@@ -110,6 +110,16 @@ def decide(call: ToolCall) -> Decision:
             f"This run already belongs to the {led.bound_agent} agent, but the call is authenticated as {call.agent}.",
             {"bound": led.bound_agent, "caller": call.agent},
             "Each agent must use its own run; investigate credential sharing or replay."))
+    if led.calls >= S.run_hard_limit:
+        findings.append(engine.Finding(
+            "rate_limit", "critical", "limits.run_hard_limit",
+            f"This run has already made {led.calls} tool calls (hard limit {S.run_hard_limit}): a runaway loop.",
+            {"calls": led.calls}, "Stop the agent and inspect the run; restart the task if it is legitimate."))
+    elif led.calls >= S.run_soft_limit and call.tool in engine.HIGH_IMPACT:
+        findings.append(engine.Finding(
+            "rate_limit", "medium", "limits.run_soft_limit",
+            f"This run has made {led.calls} tool calls (soft limit {S.run_soft_limit}); {call.tool} is high-impact.",
+            {"calls": led.calls}, "Confirm the agent is not looping before approving."))
     findings += engine.least_privilege(S, pol, call.agent, call.tool, call.action, call.resource, call.args)
     sw.lap("least_privilege")
     if not any(engine.SEV[f.severity] >= engine.SEV["high"] for f in findings):

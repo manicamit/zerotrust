@@ -40,7 +40,7 @@ edition, released 2025-12-09); **T** = OWASP Agentic AI Threats & Mitigations ta
 | TH12 | Repudiation: altering or truncating the audit trail | - | - | T8 | - | Ed25519-signed SHA-256 chain, signed head anchor, verify CLI, pinned public key | whole-log replacement if the verifier does not pin the key |
 | TH13 | Human-in-the-loop fatigue (step-up flooding) | - | ASI09 | T10 | - | step-ups reserved for medium findings; measured step-up rate on benign runs | approver rubber-stamping |
 | TH14 | Policy tampering or broken policy edit at runtime | - | ASI04 | T17 | - | validate-then-swap hot reload; rejected edits keep the old policy and are audited | an attacker with write access to the policy file |
-| TH15 | Resource exhaustion / slow broker (timeouts break work) | LLM10 | ASI08 | T4 | - | per-call budget well under 30 s; bounded telemetry buffer; no model in the hot path | pathological outputs (very large) increase parse time |
+| TH15 | Resource exhaustion: runaway agent loops, slow broker, adversarial inputs | LLM10 | ASI08 | T4 | - | per-run call budgets (soft: high-impact needs a human; hard: refuse); linear-time parsing with 64 KB input caps; bounded caches and ledgers; no model in the hot path | budgets are per run, not per tenant or per minute |
 
 Out of scope for an MCP proxy: attacks that change only the final text answer (no tool call), model-weight attacks,
 supply chain of the MCP server itself, a compromised host.

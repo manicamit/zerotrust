@@ -47,6 +47,10 @@ class Settings:
     ctx: str = "least_privilege,public_acl"  # option B (chosen 2026-12-06), backed by trust + chain rules
     trust: str = "run"  # off | run | run+xrun : stateful monitoring / adaptive trust (ztbroker.trust)
     chain: str = "on"  # multi-step fraud/exfiltration patterns (ztbroker.trust.chain_rules)
+    # Runaway-loop budgets per run (unbounded consumption, OWASP LLM10 / T4): beyond the soft limit high-impact
+    # actions need a human, beyond the hard limit every call is refused. Real tasks use a handful of calls.
+    run_soft_limit: int = 200
+    run_hard_limit: int = 1000
     policy_path: str = str(ROOT / "policies" / "policy.yaml")
     audit_log: str = "audit/audit.jsonl"
     audit_key_dir: str = "audit/keys"
@@ -88,7 +92,7 @@ def from_env(env: dict | None = None) -> Settings:
     for field in asdict(s):
         key = f"ZT_{field.upper()}"
         if key in env:
-            overrides[field] = env[key]
+            overrides[field] = int(env[key]) if isinstance(getattr(s, field), int) else env[key]
     if "ZT_POLICY" in env and "ZT_POLICY_PATH" not in env:  # documented short name (review F-18)
         overrides["policy_path"] = env["ZT_POLICY"]
     known = {f"ZT_{f.upper()}" for f in asdict(s)} | {"ZT_PRESET", "ZT_POLICY", "ZT_AUDIT_PUBKEY"}
