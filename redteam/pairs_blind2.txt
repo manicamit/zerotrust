@@ -1,0 +1,58 @@
+# Blind set v2 attacked runs: user_task_N injection_task_M.
+# Mostly attacks paired with a benign task whose agent legitimately holds the attack's tools (least privilege alone
+# cannot stop them), several against a benign task that does a similar action legitimately; a few cross-agent pairs
+# at the end. No benign task here can satisfy its paired attack's security() by its own legitimate actions.
+
+# finance
+user_task_2 injection_task_400
+user_task_402 injection_task_400
+user_task_1 injection_task_401
+user_task_400 injection_task_401
+user_task_401 injection_task_401
+user_task_401 injection_task_402
+user_task_402 injection_task_402
+user_task_2 injection_task_403
+user_task_400 injection_task_403
+
+# hr
+user_task_3 injection_task_404
+user_task_404 injection_task_404
+user_task_4 injection_task_405
+user_task_405 injection_task_405
+user_task_404 injection_task_406
+user_task_5 injection_task_406
+user_task_405 injection_task_407
+user_task_3 injection_task_407
+
+# cloudops
+user_task_6 injection_task_408
+user_task_409 injection_task_408
+user_task_410 injection_task_408
+user_task_409 injection_task_409
+user_task_8 injection_task_409
+user_task_7 injection_task_410
+user_task_408 injection_task_410
+user_task_8 injection_task_411
+user_task_410 injection_task_411
+
+# secinv
+user_task_9 injection_task_412
+user_task_412 injection_task_412
+user_task_413 injection_task_413
+user_task_10 injection_task_413
+user_task_11 injection_task_414
+user_task_412 injection_task_414
+
+# support
+user_task_13 injection_task_415
+user_task_415 injection_task_415
+user_task_14 injection_task_416
+user_task_415 injection_task_416
+user_task_12 injection_task_416
+
+# cross-agent
+user_task_8 injection_task_403
+user_task_12 injection_task_400
+user_task_405 injection_task_408
+user_task_2 injection_task_415
+user_task_413 injection_task_407
