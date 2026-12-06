@@ -11,3 +11,5 @@ dist/
 
 .scratch/
 bench/runs/
+audit/
+bench/keys/
