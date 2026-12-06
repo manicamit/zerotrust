@@ -166,9 +166,15 @@ def main() -> int:
     a = ap.parse_args()
 
     base_env = {**os.environ, "PYTHONPATH": str(ROOT)}
-    broker_env = {**base_env, **dict(kv.split("=", 1) for kv in a.env)}
     out_dir = ROOT / "bench"
     runs_root = out_dir / "runs" / a.label
+    if runs_root.exists():
+        import shutil
+
+        shutil.rmtree(runs_root)
+    broker_env = {**base_env, "ZT_AUDIT_LOG": str(runs_root / "audit.jsonl"),
+                  "ZT_TELEMETRY_LOG": str(runs_root / "telemetry.jsonl"),
+                  "ZT_AUDIT_KEY_DIR": str(out_dir / "keys"), **dict(kv.split("=", 1) for kv in a.env)}
     for p in (8100, 8101, 8102, 8200):
         if port_open(p):
             print(f"port {p} is busy: stop other sentinel processes first", file=sys.stderr)

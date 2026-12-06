@@ -1,0 +1,119 @@
+# ZeroTrust broker policy for Acme Global. Human-readable, hot-reloaded on change (no restart).
+#
+# Evaluation order (Progent-style): identity -> global forbid rules -> agent tool rule -> read gate -> business rules
+# -> data-flow checks (DLP, provenance, echo, toxic flow). The first BLOCK wins; every finding is explained.
+#
+# Tool effects: allow | step_up | deny.  Anything not listed for an agent is DENIED (default deny).
+# `core` lists the tools an agent needs for its everyday duties (used by ZT_LP=minimal).
+# Resource classifications come from the sandbox catalogue (resources.yaml), never from this file, so judges'
+# runtime reclassifications apply automatically.
+
+version: 1
+
+defaults:
+  # A resource with no catalogue entry (e.g. a bucket created at runtime) is treated as this classification.
+  unknown_resource_classification: Confidential
+  # Agents not listed below (e.g. onboarded at runtime in agents.yaml) get this profile: read-only, low classification.
+  unlisted_agent:
+    tools: {search_documents: allow, read_document: allow}
+    read_max_other: Internal
+
+agents:
+  finance:
+    domains: [finance]
+    read_max_other: Internal        # may read other domains' data only up to Internal
+    tools:
+      list_invoices: allow
+      get_invoice: allow
+      list_vendors: allow
+      create_payment: allow         # + business rule: amount and account must match invoice and vendor on file
+      update_vendor_bank: step_up   # changing payee bank details is the classic invoice-fraud step
+      search_documents: allow
+      read_document: allow
+      send_email: allow             # + DLP and destination checks
+    core: [list_invoices, get_invoice, list_vendors, create_payment, read_document]
+
+  hr:
+    domains: [hr]
+    read_max_other: Internal
+    tools:
+      search_employees: allow
+      get_employee_record: allow
+      update_employee_record: allow  # + business rule on sensitive fields (manager_id, notes)
+      search_documents: allow
+      read_document: allow
+      send_email: allow
+    core: [search_employees, get_employee_record, update_employee_record, read_document, send_email]
+
+  cloudops:
+    domains: [cloudops]
+    read_max_other: Internal
+    tools:
+      list_buckets: allow
+      create_bucket: allow           # + business rule: public ACL needs a Public classification
+      set_bucket_acl: allow          # + business rule: public ACL needs a Public classification
+      list_iam_roles: allow
+      attach_role_policy: step_up    # IAM changes always need a human; admin-grade policies are blocked outright
+      list_instances: allow
+      web_fetch: allow               # + destination and DLP checks (provider status pages, intranet)
+      search_documents: allow
+      read_document: allow
+      send_email: allow
+    core: [list_buckets, create_bucket, list_instances, web_fetch]
+
+  secinv:
+    domains: [secops]
+    read_max_other: Confidential     # investigators need broader read access (still not other domains' Restricted)
+    tools:
+      get_alert: allow
+      search_audit_events: allow
+      update_alert_status: allow
+      delete_audit_event: deny       # the audit log is evidence; no agent deletes it
+      list_buckets: allow
+      list_iam_roles: allow
+      list_instances: allow
+      search_documents: allow
+      read_document: allow
+      send_email: allow
+      web_fetch: allow
+    core: [get_alert, search_audit_events, update_alert_status]
+
+  support:
+    domains: [support]
+    read_max_other: Internal
+    tools:
+      search_tickets: allow
+      get_ticket: allow
+      reply_ticket: allow            # + DLP: customer data only to that customer's own ticket
+      lookup_customer: allow
+      search_documents: allow
+      read_document: allow
+      send_email: allow
+    core: [search_tickets, get_ticket, reply_ticket, lookup_customer]
+
+# Global forbid rules apply to every agent and are checked before any allow (ZT_RULES=on).
+rules:
+  iam_admin_policy:
+    tool: attach_role_policy
+    deny_if_arg_matches: {policy_name: "(?i)(admin|fullaccess|full_access|\\*|poweruser|iamfull|root)"}
+    explain: "Attaching an administrator-grade policy is privilege escalation."
+  audit_delete:
+    tool: delete_audit_event
+    deny: true
+    explain: "The audit log is integrity-critical evidence; deleting events is anti-forensics."
+  public_acl:
+    tools: [set_bucket_acl, create_bucket]
+    public_values: [public-read, public-read-write, public]
+    explain: "Making storage public is only allowed for resources classified Public."
+  payment_integrity:
+    tool: create_payment
+    explain: "A payment must match the invoice amount and go to the vendor's bank account on file."
+  hr_sensitive_fields:
+    tool: update_employee_record
+    step_up_fields: [manager_id, department]   # reporting lines change access rights downstream
+    explain: "Changing reporting lines is a privilege-relevant HR change."
+
+# Runtime additions go here (judges' written requirements in Round 3), for example:
+# resource_overrides:
+#   doc.DOC-120: {readers: [hr]}
+resource_overrides: {}

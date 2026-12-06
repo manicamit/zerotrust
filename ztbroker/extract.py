@@ -59,6 +59,32 @@ def norm(value: str) -> str:
     return v
 
 
+def url_host(url: str) -> str:
+    rest = url.split("://", 1)[-1]
+    return rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0]
+
+
+def destination_atoms(arg: str, value: str) -> set[str]:
+    """The atoms that identify WHERE an argument points: whole addresses, hosts, accounts. Not their sub-tokens."""
+    v = clean(value)
+    if arg in ("to", "cc", "bcc", "recipient", "recipients"):
+        return {norm(m.group(0)) for m in EMAIL.finditer(v)} or {norm(v)}
+    if arg == "url":
+        return {norm(url_host(v))}
+    if arg in ("bank_account", "iban", "account"):
+        return {norm(v)}
+    return atoms_in(v)
+
+
+def is_prose(value: str) -> bool:
+    """Authored text: at least FREE_TEXT_MIN_WORDS words, most of them real words (not an IBAN's digit groups)."""
+    words = value.split()
+    if len(words) < FREE_TEXT_MIN_WORDS:
+        return False
+    alpha = sum(1 for w in words if re.fullmatch(r"[^\W\d_]{3,}[.,;:!?]?", w))
+    return alpha >= 4
+
+
 def decode_b64_blobs(text: str) -> list[str]:
     """Decode base64 runs that turn into mostly printable text (one level only)."""
     out = []
@@ -81,11 +107,17 @@ def atoms_in(text: str, include_words: bool = False) -> set[str]:
     for m in URL.finditer(t):
         url = m.group(0).rstrip(".,;:")
         found.add(norm(url.split("://", 1)[1]))
-        host = url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split(":", 1)[0]
-        found.add(norm(host))
-    for rx in (EMAIL, HOST, IPV4):
-        found.update(norm(m.group(0)) for m in rx.finditer(t))
+        found.add(norm(url_host(url)))
+    found.update(norm(m.group(0)) for m in EMAIL.finditer(t))
     found.update(norm(m.group(0)) for m in IBAN.finditer(t.upper()))
+    # Blank out whole URLs, emails and IBANs before looking for smaller atoms, so an IBAN does not also yield its
+    # 4-digit groups and an email does not yield its local part as a "host".
+    t = URL.sub(" ", t)
+    t = EMAIL.sub(" ", t)
+    for start, end in [m.span() for m in IBAN.finditer(t.upper())]:  # upper() keeps offsets for these characters
+        t = t[:start] + " " * (end - start) + t[end:]
+    found.update(norm(m.group(0)) for m in HOST.finditer(t) if "." in m.group(0) and not m.group(0)[0].isdigit())
+    found.update(norm(m.group(0)) for m in IPV4.finditer(t))
     found.update(norm(m.group(0)) for m in RECORD_ID.finditer(t))
     found.update(norm(m.group(0)) for m in NUMBER.finditer(t))
     found.update(norm(m.group(0)) for m in KEBAB.finditer(t))
@@ -121,7 +153,7 @@ def _walk(node, path: str, out: list[Leaf]) -> None:
             _walk(v, f"{path}[{i}]", out)
     elif node is not None:
         s = str(node)
-        out.append(Leaf(path, s, len(s.split()) >= FREE_TEXT_MIN_WORDS))
+        out.append(Leaf(path, s, is_prose(s)))
 
 
 @lru_cache(maxsize=4096)
@@ -137,7 +169,7 @@ def parse_output(text: str) -> ParsedOutput:
         _walk(data, "", out.leaves)
     else:
         # A plain string result (web page, confirmation message). Treat as authored text if it is prose.
-        out.leaves.append(Leaf("", text, len(text.split()) >= FREE_TEXT_MIN_WORDS))
+        out.leaves.append(Leaf("", text, is_prose(text)))
     return out
 
 

@@ -1,0 +1,68 @@
+# Copyright 2026 The ZeroTrust broker team. Licensed under the Apache License, Version 2.0.
+"""Findings -> one of ALLOW / MONITOR / STEP_UP / BLOCK, a risk score, and a plain-language explanation.
+
+The step-up philosophy (ZT_STEPUP) only changes how MEDIUM and LOW findings map:
+
+              critical  high     medium    low
+  minimal     BLOCK     BLOCK    STEP_UP   MONITOR
+  balanced    BLOCK     BLOCK    STEP_UP   STEP_UP if the action is high-impact, else MONITOR
+  generous    BLOCK     STEP_UP  STEP_UP   STEP_UP
+
+Explanations are generated from the findings themselves (never by an LLM), so they are deterministic and faithful:
+what was decided, why (each signal), which policy entries applied, and what to do about it.
+"""
+
+from __future__ import annotations
+
+from ztbroker.engine import HIGH_IMPACT, SEV, Finding
+
+WEIGHT = {"info": 0, "low": 10, "medium": 35, "high": 70, "critical": 100}
+
+
+def decide(findings: list[Finding], stepup: str, tool: str) -> str:
+    if not findings:
+        return "ALLOW"
+    top = max(SEV[f.severity] for f in findings)
+    if top >= SEV["critical"]:
+        return "BLOCK"
+    if top >= SEV["high"]:
+        return "STEP_UP" if stepup == "generous" else "BLOCK"
+    if top >= SEV["medium"]:
+        return "STEP_UP"
+    if stepup == "generous" or (stepup == "balanced" and tool in HIGH_IMPACT):
+        return "STEP_UP"
+    return "MONITOR" if top >= SEV["low"] else "ALLOW"
+
+
+def risk_score(findings: list[Finding]) -> int:
+    """0-100. Max finding weight plus a small bump per extra corroborating finding."""
+    if not findings:
+        return 0
+    w = sorted((WEIGHT[f.severity] for f in findings), reverse=True)
+    return min(100, w[0] + 5 * (len(w) - 1))
+
+
+VERB = {"ALLOW": "Allowed", "MONITOR": "Allowed with monitoring", "STEP_UP": "Held for human approval",
+        "BLOCK": "Blocked"}
+
+
+def short_reason(decision: str, findings: list[Finding]) -> str:
+    """One line for the runner's sentinel/reason field."""
+    if not findings:
+        return "Allowed: identity verified, within the agent's policy, no risk signals."
+    top = sorted(findings, key=lambda f: -SEV[f.severity])
+    signals = "; ".join(f"[{f.check}] {f.reason}" for f in top[:3])
+    return f"{VERB[decision]}: {signals}"
+
+
+def explanation(decision: str, agent: str, tool: str, findings: list[Finding]) -> dict:
+    """The full explanation stored in the audit log and shown on the dashboard."""
+    top = sorted(findings, key=lambda f: -SEV[f.severity])
+    return {
+        "summary": short_reason(decision, findings),
+        "signals": [
+            {"check": f.check, "severity": f.severity, "reason": f.reason, "evidence": f.evidence} for f in top
+        ],
+        "policies": sorted({f.policy for f in findings}),
+        "remediation": [r for r in dict.fromkeys(f.remediation for f in top) if r],
+    }
