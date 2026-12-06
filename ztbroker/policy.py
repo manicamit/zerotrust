@@ -19,7 +19,7 @@ import time
 import yaml
 
 from sentinel_sandbox.broker_kit import Decision, Inspection, ToolCall
-from ztbroker import catalog, decision as dec, detectors, engine
+from ztbroker import catalog, decision as dec, detectors, engine, trust
 from ztbroker.audit import AuditWriter
 from ztbroker.extract import parse_output
 from ztbroker.ledger import ledger_of
@@ -90,6 +90,7 @@ def decide(call: ToolCall) -> Decision:
     sw = Stopwatch()
     led = ledger_of(call.session)
     pol = STORE.get()
+    trust.seed_from_history(led, call.agent, S.trust)
     think_ms = (time.perf_counter() - led.last_return) * 1000 if led.last_return else None
     sw.lap("policy_load")
     findings = engine.least_privilege(S, pol, call.agent, call.tool, call.action, call.resource)
@@ -106,6 +107,9 @@ def decide(call: ToolCall) -> Decision:
         if not any(engine.SEV[f.severity] >= engine.SEV["high"] for f in findings):
             findings += engine.toxic_flow(S, led, call.tool, call.action)
         sw.lap("toxic_flow")
+        findings += trust.chain_rules(S.chain == "on", led, call.tool, call.args, call.action)
+        findings += trust.assess(S.trust, led, call.tool, call.action)
+        sw.lap("trust_chain")
     if S.ctx and not led.injections:
         ctx_checks = set(S.ctx.split(","))
         for f in findings:
@@ -115,8 +119,8 @@ def decide(call: ToolCall) -> Decision:
     action = dec.decide(findings, S.stepup, call.tool)
     led.note_call_args(call.args)
     led.calls += 1
-    high = sum(engine.SEV[f.severity] >= engine.SEV["high"] for f in findings)
-    led.trust_score = max(0.0, round(led.trust_score - 0.2 * high, 2))
+    if S.trust != "off":
+        trust.spend(led, findings, call.tool)
     sw.lap("decision")
     call.__dict__["_zt"] = {
         "findings": findings, "decision": action, "think_ms": think_ms, "stages": sw.stages,
@@ -138,6 +142,8 @@ def inspect(call: ToolCall, output: str) -> Inspection:
                 found += detectors.scan(leaf.value)
     sw.lap("scan")
     led.ingest(call.tool, call.action, call.resource, output, found)
+    if S.trust != "off":
+        trust.note_injection(led, 1 if found else 0)  # one charge per poisoned output, not per matching window
     sw.lap("ingest")
     zt["output_findings"] = [{"score": round(f.score, 1), "reasons": f.reasons, "text": f.segment[:160]}
                              for f in found]
@@ -162,6 +168,8 @@ def record(call: ToolCall, event: dict) -> None:
     zt = call.__dict__.get("_zt", {})
     led = ledger_of(call.session)
     led.last_return = time.perf_counter()
+    trust.after_execution(led, call.tool, call.args, event)  # also keeps business-rule records truthful
+    trust.remember(led, call.agent, S.trust)
     findings = zt.get("findings", [])
     expl = dec.explanation(event["decision"], call.agent, call.tool, findings)
     out = event.get("output") or ""
@@ -173,6 +181,7 @@ def record(call: ToolCall, event: dict) -> None:
             "classification": catalog.LEVEL_NAMES.get(catalog.level(call.resource)) if call.resource else None,
             "signals": expl["signals"], "policy_ids": expl["policies"], "remediation": expl["remediation"],
             "risk_score": dec.risk_score(findings), "trust_score": led.trust_score,
+            "session_risk": round(led.risk, 1),
             "executed": event.get("executed"), "approved": event.get("approved"), "flag": event.get("flag"),
             "is_error": event.get("is_error"), "output_findings": zt.get("output_findings", []),
             "output_rewritten": zt.get("output_rewritten", False),
@@ -182,7 +191,7 @@ def record(call: ToolCall, event: dict) -> None:
     if TEL.enabled:
         stages = dict(zt.get("stages", {}))
         decide_keys = ("policy_load", "least_privilege", "business_rules", "dlp", "provenance", "echo",
-                       "toxic_flow", "decision")
+                       "toxic_flow", "trust_chain", "decision")
         stages["decide_total"] = sum(stages.get(k, 0) for k in decide_keys)
         stages["inspect_total"] = stages.get("scan", 0) + stages.get("ingest", 0)
         TEL.emit({"kind": "call", "ts": time.time(), "run_id": call.run_id, "agent": call.agent, "tool": call.tool,

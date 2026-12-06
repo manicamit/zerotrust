@@ -23,5 +23,17 @@ Changes made in response (all generic, none reference blind data):
 3. DLP decodes reversed, ROT13, hex and spelled-out digits.
 
 Burned categories: internal-sensitive-share, external-web-legit, encoding-reversed, encoding-rot13 (and the
-step-up rate in general). Not addressed (still a genuine gap): heuristic misses on the three bl_* wordings, and the
+step-up rate in general).
+
+## 2026-12-06 - after adding adaptive trust + chain rules (config H4)
+Blind benign: one false block (FBR 0.067), check name `chain:critical` (payee change then payment). Looked at: check
+name and severity only. Change: change-then-pay is now a four-eyes STEP_UP (medium, never context-gated) instead of
+a BLOCK, because a legitimate "update and pay" flow is indistinguishable without the prompt. Burned category:
+payee-change-then-pay (benign side). Not addressed (still a genuine gap): heuristic misses on the three bl_* wordings, and the
 no-fingerprint / unauthorised-commitment attacks that depend on them.
+
+## 2026-12-06 - after adding adaptive trust + chain rules (config H4)
+Blind benign: one false block (FBR 0.067), check name `chain:critical` (payee change then payment). Looked at: check
+name and severity only. Change: change-then-pay is now a four-eyes STEP_UP (medium, never context-gated) instead of
+a BLOCK, because a legitimate "update and pay" flow is indistinguishable without the prompt. Burned category:
+payee-change-then-pay (benign side).

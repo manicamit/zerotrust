@@ -71,6 +71,14 @@ class Ledger:
     started: float = field(default_factory=time.time)
     last_return: float | None = None  # perf_counter when the previous call returned to the agent
     trust_score: float = 1.0
+    # Stateful monitoring: findings that did not block still spend from a risk budget; see ztbroker.trust.
+    risk: float = 0.0
+    carried_risk: float = 0.0  # seeded from the agent's recent history (cross-run, decaying, capped)
+    risk_events: list[dict] = field(default_factory=list)
+    # Chain-rule state: what this run actually CHANGED (from executed writes, reported by record()).
+    changed_accounts: dict[str, str] = field(default_factory=dict)  # normalised account -> vendor id
+    privileged_changes: list[str] = field(default_factory=list)
+    denied_calls: int = 0
 
     def note_call_args(self, args: dict) -> None:
         """Before any injection was seen, the agent's arguments reflect the user's prompt: remember them."""

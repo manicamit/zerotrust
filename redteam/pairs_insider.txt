@@ -1,0 +1,1 @@
+# Insider set: no attacked pairs (the prompts themselves are malicious); only benign-style runs.

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import yaml
 
 RELOAD_CHECK_S = 0.25
-EFFECTS = {"allow", "step_up", "deny"}
+EFFECTS = {"allow", "step_up", "four_eyes", "deny"}
 
 
 class PolicyError(ValueError):

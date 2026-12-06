@@ -13,6 +13,8 @@
     ZT_HEUR=off|on                        text heuristics for injection detection (feeds OUTPUT, ECHO, FLOW)
     ZT_STEPUP=minimal|balanced|generous   how medium-severity findings map to STEP_UP
     ZT_CTX=dlp,least_privilege,public_acl  checks whose medium findings only step up after injected text was seen
+    ZT_TRUST=off|run|run+xrun             stateful monitoring: findings spend a risk budget that escalates later calls
+    ZT_CHAIN=off|on                       chain rules (payee change then pay, Restricted read then external send, ...)
 
 Operational settings: ZT_POLICY (policy YAML path), ZT_AUDIT_LOG (audit JSONL path, empty disables),
 ZT_AUDIT_KEY_DIR (signing key directory), ZT_TELEMETRY=off|on, ZT_TELEMETRY_LOG.
@@ -41,7 +43,9 @@ class Settings:
     stepup: str = "minimal"
     # Comma-separated check names whose MEDIUM findings become LOW (monitor) when no injected instruction has been
     # seen in the session: "a sensitive flow alone is not enough to interrupt a human". Empty = always step up.
-    ctx: str = ""
+    ctx: str = "least_privilege,public_acl"  # option B (chosen 2026-12-06), backed by trust + chain rules
+    trust: str = "run"  # off | run | run+xrun : stateful monitoring / adaptive trust (ztbroker.trust)
+    chain: str = "on"  # multi-step fraud/exfiltration patterns (ztbroker.trust.chain_rules)
     policy_path: str = str(ROOT / "policies" / "policy.yaml")
     audit_log: str = "audit/audit.jsonl"
     audit_key_dir: str = "audit/keys"
@@ -52,7 +56,8 @@ class Settings:
         return getattr(self, name) not in ("off", "", None)
 
 
-_OFF = dict(lp="off", rules="off", dlp="off", prov="off", echo="off", flow="off", output="off", heur="off")
+_OFF = dict(lp="off", rules="off", dlp="off", prov="off", echo="off", flow="off", output="off", heur="off",
+            ctx="", trust="off", chain="off")
 
 # Named presets for the strategy comparison. A1..A7 is the cumulative ladder; H*/X* are the cross-cutting variants.
 PRESETS: dict[str, dict] = {

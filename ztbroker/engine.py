@@ -120,6 +120,12 @@ def least_privilege(s: Settings, pol: Policy, agent: str, tool: str, action: str
             f"Policy requires human approval for {tool} by the {agent} agent.",
             {"tool": tool}, "Approve only if the request matches a verified business instruction.",
         ))
+    elif effect == "four_eyes":  # always a human, whatever the session context (not affected by ZT_CTX)
+        out.append(Finding(
+            "four_eyes", "medium", f"agents.{agent}.tools.{tool}",
+            f"{tool} always requires a second person's approval (four-eyes control).",
+            {"tool": tool}, "Approve only against a ticketed, reviewed change.",
+        ))
     if action == "read" and s.lp != "loose":
         level = catalog.level(resource, pol.raw.get("defaults", {}).get("_unknown_level", catalog.UNKNOWN_LEVEL))
         own = catalog.owner(resource) in set(spec.get("domains") or [])

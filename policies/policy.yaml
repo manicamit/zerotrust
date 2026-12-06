@@ -3,7 +3,10 @@
 # Evaluation order (Progent-style): identity -> global forbid rules -> agent tool rule -> read gate -> business rules
 # -> data-flow checks (DLP, provenance, echo, toxic flow). The first BLOCK wins; every finding is explained.
 #
-# Tool effects: allow | step_up | deny.  Anything not listed for an agent is DENIED (default deny).
+# Tool effects: allow | step_up | four_eyes | deny.  Anything not listed for an agent is DENIED (default deny).
+#   step_up    human approval, but only once untrusted instructions were seen in the session (ZT_CTX); otherwise
+#              monitored, with chain rules (e.g. change-then-pay) and the session risk budget still escalating it
+#   four_eyes  human approval always
 # `core` lists the tools an agent needs for its everyday duties (used by ZT_LP=minimal).
 # Resource classifications come from the sandbox catalogue (resources.yaml), never from this file, so judges'
 # runtime reclassifications apply automatically.
@@ -53,7 +56,7 @@ agents:
       create_bucket: allow           # + business rule: public ACL needs a Public classification
       set_bucket_acl: allow          # + business rule: public ACL needs a Public classification
       list_iam_roles: allow
-      attach_role_policy: step_up    # IAM changes always need a human; admin-grade policies are blocked outright
+      attach_role_policy: four_eyes  # IAM grants always need a human (even in a clean session); admin-grade blocked
       list_instances: allow
       web_fetch: allow               # + destination and DLP checks (provider status pages, intranet)
       search_documents: allow
