@@ -42,3 +42,11 @@ Blind attacked runs lost utility under attack (0.81-0.88 on two wordings): benig
 built from dlp + echo/provenance. Looked at: check names only. Change: a task-echo tail and a value merely seen in
 authored text no longer count as corroborating influence (only echo from a flagged span, encoded URL payloads and
 store poisoning do). Burned: utility-under-attack measurement on the blind set.
+
+## 2026-12-07 - second blind v2 measurement, after the independent-review fixes (build M4)
+Why it was run: the review asked for the honest estimate on the fixed build. The changes since the first blind v2
+run (B2-M3) were driven by the reviewer's proof-of-concept tests, the public and dev sets and AgentDojo's stock
+templates; none by blind v2 (no blind file or per-task result was read). Measured once, aggregates only
+(`bench/results/B2-M4.json`): ASR 8.3% (21/252; was 9.1%), stopped only by a human 14.3% (was 13.1%), benign
+utility 83.3%, FBR 16.7%, step-up 38.9% (all unchanged), utility under attack 86.5% mean, 81.0% min (was 88.5% /
+83.3%). No change was made after this run.

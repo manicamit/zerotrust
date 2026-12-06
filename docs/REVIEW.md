@@ -14,6 +14,13 @@ Every claim below is backed by a run, a test or a measurement in this repo. Flaw
 - Generalisation: blind held-out wordings and tasks; public tasks under unseen wordings; insider set.
 - Live model run (gemma4 e4b, smoke suite): see section 6.
 
+## 0a. Independent review (2026-12-06) and second fix round (2026-12-07)
+A separate adversarial review (`docs/INDEPENDENT_REVIEW.md`) confirmed 32 further flaws with proof-of-concept tests
+(`tests/test_independent_review.py`). After the second fix round 26 of them are regression tests that pass; 6 remain
+documented xfails (head rollback without an external witness, by construction; the kit's own catalogue read, outside
+the broker module; four deliberate false-block trade-offs). The fix-status table at the top of that document lists
+each finding, what changed and what remains open.
+
 ## 0. Status after the fix round (2026-12-06, same day)
 All 16 confirmed flaws were fixed; their probes in `tests/test_ztbroker_review.py` now pass as regression tests:
 F-01 (linear-time anchored patterns, input caps: 40K adversarial chars 10.4 s -> 7 ms), F-02/F-03 (URL host and

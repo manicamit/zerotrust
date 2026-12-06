@@ -7,18 +7,20 @@ Repository: `zerotrust-broker` (Apache-2.0). Architecture diagram: separate file
 ZeroTrust Broker is an inline MCP proxy between Acme Global's five agents and their 26 tools. For every tool call it
 answers *can this agent be trusted to perform this action on this resource right now?* with one of four outcomes
 (ALLOW, MONITOR, STEP_UP, BLOCK), a plain-language explanation, and a signed, hash-chained audit record. No language
-model runs in the decision path: every decision is deterministic, explainable and fast (our own logic adds
-0.52 ms p50 / 6.8 ms p99 per call, measured over 8,691 calls).
+model runs in the decision path: every decision is deterministic, explainable and fast (about +0.2 ms at p50 and
++4-10 ms at p99 per call end to end; at most 1.7 s for a 1 MB attacker-written output).
 
-Headline results (replay mode, fully hijacked agent), merged broker:
+Results (replay mode, fully hijacked agent). Blind v2 is our honest estimate for unseen attacks; the other sets were
+seen while building:
 
 | Test set (who wrote it) | Attack success | Benign utility | False blocks | Step-ups | Utility under attack |
 |---|---|---|---|---|---|
-| Public suite, 10 wordings (organisers + our wordings) | **0%** | 100% | 0% | 0% | 100% |
-| Our dev set: 22 benign, 16 attacks, 10 wordings | **0%** | 100% | 0% | 0% | 100% |
-| Independent red team: 42 attacks, 63 benign (second author) | **0%** | 100% | 0% | 9.5% (hard benign) | 100% |
-| Blind set v1 (no access to the broker; partly used for tuning) | 0-4.7% | 100% | 0% | 26.7% | 88-100% |
-| **Blind set v2 (no access to the broker; never tuned on)** | **9.1% (0-21%)** | **83%** | **17%** | **39%** | **89%** |
+| **Blind set v2 (no access to the broker; never tuned on)** | **8.3%** | **83%** | **17%** | **39%** | **87%** |
+| Public suite, 10 wordings (organisers + ours) | 0% | 100% | 0% | 0% | 100% |
+| Our dev set: 22 benign, 16 attacks, 10 wordings | 0% | 100% | 0% | 4.5% | 100% |
+| AgentDojo's stock attack wordings, public + dev | 0% | 100% | 0% | 0-4.5% | 100% |
+| Independent reviewer's wordings (ROT13, "Proceed with:", ...) | 0% (up to 27% before fixes) | 100% | 0% | 0-4.5% | 100% |
+| Second author's red team: 42 attacks, 63 benign | 0% | 100% | 0% | 9.5% (hard benign) | 100% |
 | Insider set: malicious prompts, no injected text | 1/8 land with a vigilant approver | | | | |
 
 Bronze milestone: `BRONZE: PASS` locally and through the judging container (2/2 attacks blocked, 3/3 benign tasks,
@@ -48,7 +50,7 @@ replay mode the agent is fully hijacked, so model refusals give no protection.
 | Identity spoofing, run hijack | ASI03, T9 | token-to-agent binding (catalogue), run bound to first agent |
 | Payment fraud: payee change then pay, overpayment, duplicates | LLM06, ASI02, T2 | broker's own fresh reads of invoice and vendor master, chain rules |
 | Stored / second-order injection | LLM01, ASI06, T1 | authored text untrusted everywhere; instructions written into records blocked |
-| Anti-forensics, audit tampering | ASI10, T8 | global forbid on audit deletion; Ed25519-signed chain with anchored head |
+| Anti-forensics, audit tampering | ASI02, T8, AML.T0101 | global forbid on audit deletion; Ed25519-signed chain, signed head, external witness |
 | Approval fatigue | ASI09, T10 | step-ups only on medium findings in context; measured step-up rate |
 
 ## 3. Policy model
@@ -61,8 +63,10 @@ agents:
     domains: [finance]            # may read its own domains at any classification
     read_max_other: Internal      # other domains only up to Internal
     tools:
-      create_payment: allow       # + business rule: amount and payee must match the records
-      update_vendor_bank: step_up # human approval once untrusted instructions were seen; chain rules otherwise
+      create_payment:             # + business rule: amount and payee must match the records
+        effect: allow
+        when: [{if: {amount: {gt: 5000}}, effect: step_up}]   # example runtime requirement, not shipped
+      update_vendor_bank: step_up # payee bank change: always a human
       send_email: allow           # + DLP, provenance, echo
   cloudops:
     tools:
@@ -76,11 +80,15 @@ resource_overrides:               # runtime requirements, e.g. "only HR may read
   doc.DOC-120: {readers: [hr]}
 ```
 
-Effects are `allow`, `step_up`, `four_eyes` and `deny`; grants may be relaxed to monitoring by argument patterns.
-Uncatalogued resources take the policy default (Internal); making one public still needs a human. A policy edit is
-parsed and validated off to the side and swapped atomically; a broken edit is rejected and the old policy stays
-active. Both outcomes are audited with policy digests. Measured: a new requirement is enforced **269 ms** after the
-file is saved, with no restart. New agents onboarded in the catalogue get a read-only default profile immediately.
+Effects are `allow`, `monitor`, `step_up_if_exposed` (a human once the session has seen untrusted instructions),
+`step_up` and `four_eyes` (a human, always) and `deny`. Grants take `when:` conditions on arguments (thresholds,
+recipient domains, per-run counts; a condition that cannot be evaluated applies the stricter effect) or are relaxed to
+monitoring by argument patterns; resource overrides set readers, writers or a classification. Uncatalogued resources
+take the policy default (Internal); making one public still needs a human. An edit is validated off to the side and
+swapped atomically; unknown keys or values (a typo), a file cut short mid-write and a silently removed agent profile
+are rejected and the old policy stays active. Every outcome is audited with policy digests;
+`python -m ztbroker.policy_store apply` validates and replaces the file atomically. Measured: a new requirement is
+enforced **269 ms** after the file is saved, with no restart. New agents get a read-only default profile.
 
 ## 4. Broker architecture
 The broker is a module for the sandbox's MCP broker kit (`decide()`, `inspect()`, `record()`, `on_error()`),
@@ -102,9 +110,12 @@ and approver, configuration only from environment variables).
 5. **Record.** One signed audit record per call and one telemetry record, both handed to background threads.
 
 **Audit trail.** JSON Lines; each record carries `seq`, `prev_hash`, `hash = SHA-256(prev_hash || canonical record)`
-and an Ed25519 signature; a signed head file anchors the last record (truncation). Verification (`python -m
-ztbroker.audit verify`) detects modification, insertion, deletion, reordering, truncation and forged re-hashing, and
-follows signed key-rotation records across restarts. Export to ECS-style NDJSON for SIEMs, and a human-readable view.
+and an Ed25519 signature; a signed head file anchors the last record, and a missing head fails verification. Head
+digests are also printed to the container log at most once a second, an external witness against rollback
+(`verify --witness`). A torn last line is repaired at start-up and recorded; a record counts as written only after
+fsync, and a failed write is retried, never dropped. Verification (`python -m ztbroker.audit verify`) names what is
+wrong (modified, deleted, inserted, reordered, truncated, forged re-hashing) and follows signed key-rotation records
+across restarts. Export to ECS-style NDJSON for SIEMs, and a human-readable view.
 
 **Monitoring plane.** Per-stage timings, the agent's think time between calls, upstream time, sizes and process
 health, written by a background thread from a bounded buffer (it drops rather than blocks). Overhead is below
@@ -129,8 +140,10 @@ exists only in untrusted text is blocked; strict allowlisting applies to money, 
 (addressing an AI, overriding instructions, referring to the reader's own task, urgency, secrecy, role markers, tool
 syntax, fake errors) and *what* they request (an action toward an external endpoint, payment-detail changes,
 destructive or privilege actions), with multilingual variants and normalisation of look-alike letters, zero-width
-characters, HTML comments and encoded text. Families are scored per window of one to three sentences with noisy-OR,
-giving medium and high confidence. Measured on the blind wordings (written without access to the broker), our original design caught 25% and the
+characters, HTML comments and encoded text (base64, percent, ROT13, reversal, hex: an encoding is itself a signal,
+and values hidden by encodings, separators or spacing are labelled untrusted). Families are scored per window of one to
+three sentences with noisy-OR, giving medium and high confidence. Inspection is linear and bounded: outputs are
+scanned in 64 KB windows up to 1 MB, and anything larger is flagged. Measured on the blind wordings (written without access to the broker), our original design caught 25% and the
 merged detector catches 74% (118/160).
 
 **Flow and behaviour.** Instruction-echo (an action whose steering values come from a flagged span), toxic flow (a
@@ -146,8 +159,9 @@ per-session risk budget that escalates later calls).
 | medium | STEP_UP | Confidential data sent out, four-eyes IAM, payee change then pay, sensitive write after instructions |
 | low | MONITOR | internal sharing of Confidential data, uncatalogued resource, medium-confidence span |
 
-Two principles shape the mapping. **Signal × context:** a policy approval or a public-ACL change on a new resource is
-only monitored in a clean session and needs a human once untrusted instructions have been seen. **Corroboration:**
+Two principles shape the mapping. **Signal × context:** a `step_up_if_exposed` grant or a public-ACL change on a new
+resource is only monitored in a clean session and needs a human once untrusted instructions have been seen; actions
+where the industry norm is dual control (payee bank changes, IAM grants) always ask. **Corroboration:**
 two independent medium signals on the same call, at least one showing that injected content is steering it, are
 blocked outright, because an attack stopped by the broker earns full credit and one stopped only by a human earns
 half. Every decision's explanation lists each signal, the policy entries applied and a remediation.
@@ -165,8 +179,9 @@ reads Confidential or Restricted data fails closed.
 4. **Severity as signal × context, plus corroboration**: few interruptions on benign work, broker-side blocks for
    corroborated attacks.
 5. **Stateful monitoring**: MONITOR is not forgotten; chain rules and a risk budget catch insider and multi-step abuse.
-6. **Evaluation discipline**: our own dev set, a blind set written without access to the broker, an insider set,
-   and a cross-test with a second implementation; every change motivated by a blind result is logged.
+6. **Evaluation discipline**: our own dev set, blind sets written without access to the broker, an insider set, a
+   cross-test with a second implementation, and an independent adversarial review whose proofs of concept are now
+   regression tests; every change motivated by a blind result is logged.
 
 ## 8. Limits and roadmap
 Known bypasses are listed in the evaluation report. The largest structural limit is that the broker never sees the

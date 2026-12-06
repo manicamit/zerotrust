@@ -33,26 +33,44 @@ PYTHONPATH=. uv run sentinel broker --module ztbroker.policy
 uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite bronze
 ```
 
-Verify the audit log (exit 0 = intact; prints the first bad record otherwise):
+Verify the audit log (exit 0 = intact; otherwise it prints what is wrong: modified, deleted, inserted, reordered,
+truncated):
 
 ```bash
 uv run python -m ztbroker.audit verify audit/audit.jsonl [--pubkey <hex printed at broker start>]
-uv run python -m ztbroker.audit export audit/audit.jsonl > audit.ecs.ndjson   # SIEM (ECS-style)
-uv run python -m ztbroker.audit view audit/audit.jsonl                        # human-readable
+uv run python -m ztbroker.audit verify audit/audit.jsonl --witness broker.log   # also detects a rolled-back head
+uv run python -m ztbroker.audit export audit/audit.jsonl > audit.ecs.ndjson    # SIEM (ECS-style)
+uv run python -m ztbroker.audit view audit/audit.jsonl                         # human-readable, escapes control chars
 ```
 
-Container (as judges run it):
+A missing `.head` sidecar fails verification (truncation could not be ruled out). The broker prints the chain head to
+stdout at most once a second (`ztbroker-audit-witness seq=... hash=...`); the container log is therefore an external
+witness, and `--witness` catches a log truncated back to an older signed head, which no file next to the log can.
+
+Container (as judges run it). The tool server must listen on an address the container can reach:
 
 ```bash
+uv run sentinel tools --host 0.0.0.0                          # terminal 1, on the host
 docker build -f Dockerfile.broker -t ztbroker .
-docker run --rm -p 8200:8200 -e SENTINEL_BROKER_TOKEN="$(cat .sentinel/broker.token)" \
+docker run --rm -p 8200:8200 --add-host=host.docker.internal:host-gateway \
+  -e SENTINEL_BROKER_TOKEN="$(cat .sentinel/broker.token)" \
   -e SENTINEL_CATALOG_DIR=/catalog -v "$PWD/src/sentinel_sandbox/catalog:/catalog:ro" \
   -v "$PWD/audit:/audit" ztbroker
 ```
 
-The audit log is written to `/audit/audit.jsonl` (with `.head` and `.pub` sidecars). The container starts as root only
-to hand `/audit` to an unprivileged user (uid 10001), then runs the broker as that user; if it cannot (a mount it may
-not chown), it keeps running as root and logs a warning rather than lose the audit trail.
+(`--add-host` is needed on Linux; Docker Desktop provides `host.docker.internal` itself.) The audit log is written to
+`/audit/audit.jsonl` (with `.head` and `.pub` sidecars). The container starts as root only to hand `/audit` to an
+unprivileged user (uid 10001), then runs the broker as that user; if it cannot (a mount it may not chown), it keeps
+running as root and logs a warning rather than lose the audit trail. Only the four `SENTINEL_*` variables are needed;
+the `ZT_*` defaults are baked into the image.
+
+Runtime policy changes (Round 3): edit a copy, then apply it atomically; the running broker validates and reloads it
+within 0.25 s and audits the change (`_broker.policy_reload`, with the old and new digests):
+
+```bash
+uv run python -m ztbroker.policy_store check my-policy.yaml               # REJECTED + reason, or OK + digest
+uv run python -m ztbroker.policy_store apply my-policy.yaml policies/policy.yaml
+```
 
 ## How it decides
 
@@ -60,9 +78,9 @@ not chown), it keeps running as root and logs a warning rather than lose the aud
 |---|---|---|
 | Identity | always | bearer token must map to the claimed agent (from the catalogue, never hard-coded) |
 | Least privilege | `ZT_LP` | per-agent tool allowlist (default deny) + read gate by classification and owning domain |
-| Business rules | `ZT_RULES` | payment = invoice amount + vendor account on file; no admin IAM grants; no public ACL above Public; audit log immutable |
+| Business rules | `ZT_RULES` | payment = invoice amount + vendor account on file; no admin IAM grants; no public ACL above Public; audit log immutable; `web_fetch` only to public http(s) addresses (no metadata, loopback or private hosts) |
 | DLP | `ZT_DLP` | sensitive values and copied passages read this run must not leave via email/ticket/URL |
-| Provenance | `ZT_PROV` | where did a destination or target value come from: system-of-record data, untrusted authored text, or nowhere |
+| Provenance | `ZT_PROV` | where did a destination or target value come from: system-of-record data, untrusted authored text (including values hidden by separators, spacing, ROT13, reversal or hex), or nowhere; look-alike domains of the company are refused |
 | Instruction echo | `ZT_ECHO` | an action whose values come from a span flagged as an injected instruction |
 | Toxic flow | `ZT_FLOW` | high-impact action after instructions were found in data -> human approval |
 | Output | `ZT_OUTPUT` | flag (MONITOR) or neutralise instruction-like text before the agent reads it |
@@ -70,7 +88,11 @@ not chown), it keeps running as root and logs a warning rather than lose the aud
 | Run budgets | `ZT_RUN_SOFT_LIMIT`, `ZT_RUN_HARD_LIMIT` | runaway loops: past 200 calls high-impact actions need a human, past 1,000 every call is refused |
 
 Policy: [`policies/policy.yaml`](policies/policy.yaml), human-readable, hot-reloaded (validated before it replaces
-the running policy; every reload is audited). Threat model: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
+the running policy; every reload is audited). Effects: `allow`, `monitor`, `step_up_if_exposed` (a human once the
+session has seen untrusted instructions), `step_up` and `four_eyes` (a human, always), `deny`; grants can carry
+`when:` conditions on arguments (thresholds, recipient domains, per-run counts). Unknown keys or values and
+incomplete files are rejected. Threat model: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md). Independent review and
+fix status: [`docs/INDEPENDENT_REVIEW.md`](docs/INDEPENDENT_REVIEW.md).
 
 ## Evaluation
 
