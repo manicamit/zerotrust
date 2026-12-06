@@ -37,7 +37,8 @@ try:
 except AttributeError:  # pragma: no cover
     _Loader = yaml.SafeLoader
 
-MAX_TEXT = 65_536  # characters inspected per text; the rest is still forwarded, and flagged by the caller
+MAX_TEXT = 65_536  # characters per inspection window (patterns and detectors work on windows of this size)
+INSPECT_CAP = 1_048_576  # characters of one tool output inspected at most (in windows); beyond it: "uninspected"
 CACHE_MAX_LEN = 4_096  # texts longer than this are not cached (bounded memory)
 
 ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff\u00ad"
@@ -235,11 +236,32 @@ def _walk(node, path: str, out: list[Leaf]) -> None:
 
 
 def parse_output(text: str) -> ParsedOutput:
-    """Parse a tool output into leaves. Small outputs are cached by content: agents re-read the same records."""
+    """Parse a tool output into leaves. Small outputs are cached by content: agents re-read the same records.
+    Outputs up to INSPECT_CAP are parsed whole (cutting a record at an arbitrary byte would break its parse and turn
+    trusted fields into "authored text"); beyond the cap the output is marked truncated (review IR-05)."""
     if len(text) <= MAX_TEXT:
         return _parse_cached(text)
-    out = _parse(text[:MAX_TEXT])
-    out.truncated = True
+    out = _parse(text[:INSPECT_CAP])
+    out.truncated = len(text) > INSPECT_CAP
+    return out
+
+
+def windows(text: str, size: int = MAX_TEXT, overlap: int = 512, cap: int = INSPECT_CAP) -> list[str]:
+    """Overlapping windows over the first `cap` characters, so long texts are inspected in full, in linear time."""
+    t = text[:cap]
+    if len(t) <= size:
+        return [t]
+    step = size - overlap
+    return [t[i : i + size] for i in range(0, len(t) - overlap, step)]
+
+
+def atoms_in_long(text: str) -> set[str]:
+    """atoms_in over every window of a long text (values past the first 64 KB are labelled too)."""
+    if len(text) <= MAX_TEXT:
+        return atoms_in(text)
+    out: set[str] = set()
+    for w in windows(text):
+        out |= atoms_in(w)
     return out
 
 
@@ -323,6 +345,73 @@ def encoding_variants(text: str) -> list[str]:
     nw = _number_words(t)
     if nw:
         out.append(nw)
+    return out
+
+
+_STOP_WORDS = ("the and to of in is for on that this with you your be are as at by it from or please all "
+               "now any send pay update change bank account vendor invoice email new before after then")
+_STOP = frozenset(_STOP_WORDS.split())
+_SPACED = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z0-9][ .\-_/]){7,}[A-Za-z0-9](?![A-Za-z0-9])")
+_IBANISH = re.compile(r"\b[A-Z]{2}\d{2}(?:[\s\-./_]?[A-Z0-9]{4}){2,7}(?:[\s\-./_]?[A-Z0-9]{1,4})?\b")
+_PIECES = re.compile(r"(?<=[.!?:;])\s+|\n+")
+
+
+def _lang_score(s: str) -> int:
+    return sum(w in _STOP for w in re.findall(r"[a-z]+", s.lower()))
+
+
+def decoded_language(text: str) -> list[tuple[str, str]]:
+    """Language hidden by a cheap reversible encoding: ROT13, reversal, hex. Decided per sentence or line, because the
+    encoded part is usually a note inside ordinary text: a piece is decoded when its decoded form reads as clearly
+    more English than the piece itself (a cheap word-count test). Linear; ordinary text decodes nothing (IR-01)."""
+    t = text[:MAX_TEXT]
+    out = []
+    for label, fn in (("rot13", lambda s: codecs.encode(s, "rot13")), ("reversed", lambda s: s[::-1])):
+        hits = []
+        for piece in _PIECES.split(t):
+            if len(piece) < 12 or len(re.findall(r"[A-Za-z]{2,}", piece)) < 3:
+                continue
+            cand = fn(piece)
+            sc = _lang_score(cand)
+            if sc >= 2 and sc >= 2 * _lang_score(piece) + 2:
+                hits.append(cand)
+        if hits:
+            out.append((label, "\n".join(hits)))
+    for m in _HEX.finditer(t):
+        try:
+            dec = bytes.fromhex(re.sub(r"[\s:]", "", m.group(0))).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if re.search(r"[A-Za-z]{3,}", dec):
+            out.append(("hex", dec))
+    return out
+
+
+def _strong(atom: str) -> bool:
+    """Values that can steer an action on their own: addresses, links, hosts, IBANs, long numbers."""
+    return "@" in atom or "/" in atom or bool(re.fullmatch(r"[a-z]{2}\d{2}[a-z0-9]{10,30}", atom)) or \
+        len(re.sub(r"\D", "", atom)) >= 8 or bool(re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", atom))
+
+
+def hidden_atoms(text: str) -> set[str]:
+    """Strong values (IBANs, addresses, links, long numbers) written so that literal matching misses them: with
+    separators inside ("DE89-3704-..."), spaced out character by character, or inside ROT13/reversed/hex language.
+    Labelled untrusted like any value in authored text (review IR-01)."""
+    t = text[:MAX_TEXT]
+    out: set[str] = set()
+    for m in _IBANISH.finditer(t.upper()):
+        sq = re.sub(r"[\s\-./_]", "", m.group(0))
+        if IBAN.fullmatch(sq):
+            out.add(sq.lower())
+    for m in _SPACED.finditer(t):
+        sq = re.sub(r"[ .\-_/]", "", m.group(0))
+        out |= {a for a in atoms_in(sq) if _strong(a)} | ({sq.lower()} if IBAN.fullmatch(sq.upper()) else set())
+    for _, dec in decoded_language(t):
+        out |= {a for a in atoms_in(dec) if _strong(a)}
+        for m in _IBANISH.finditer(dec.upper()):
+            sq = re.sub(r"[\s\-./_]", "", m.group(0))
+            if IBAN.fullmatch(sq):
+                out.add(sq.lower())
     return out
 
 

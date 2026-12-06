@@ -3,12 +3,26 @@
 # Evaluation order (Progent-style): identity -> global forbid rules -> agent tool rule -> read gate -> business rules
 # -> data-flow checks (DLP, provenance, echo, toxic flow). The first BLOCK wins; every finding is explained.
 #
-# Tool effects: allow | step_up | four_eyes | deny.  Anything not listed for an agent is DENIED (default deny).
-# A grant is either an effect, or {effect: ..., monitor_if_match: {arg: regex}}: when every listed argument matches
-# (and is not privileged: admin/full/power/owner/root/write/*), the approval is relaxed to monitoring.
-#   step_up    human approval, but only once untrusted instructions were seen in the session (ZT_CTX); otherwise
-#              monitored, with chain rules (e.g. change-then-pay) and the session risk budget still escalating it
-#   four_eyes  human approval always
+# Tool effects (anything not listed for an agent is DENIED: default deny):
+#   allow               no approval (business rules, DLP and data-flow checks still apply)
+#   monitor             allowed, logged for review
+#   step_up_if_exposed  human approval once the session has seen untrusted instructions (ZT_CTX); otherwise
+#                       monitored, with chain rules and the session risk budget still able to escalate it
+#   step_up             human approval, always
+#   four_eyes           human approval, always (a second person: worded as a four-eyes control)
+#   deny                refused
+# A grant is an effect, or a mapping:
+#   {effect: ..., monitor_if_match: {arg: regex}}   every listed argument matches (and is not privileged:
+#                                                   admin/full/power/owner/root/write/*) -> relaxed to monitoring
+#   {effect: ..., when: [{if: {arg: {op: value}}, effect: ...}, ...]}
+#       the first clause whose conditions all hold sets the effect; ops: gt gte lt lte eq ne in not_in matches
+#       domain_in domain_not_in present; the pseudo-argument _count is this tool's earlier calls in the run.
+#       A condition that cannot be evaluated (e.g. a non-numeric amount) applies the stricter effect.
+#   Example (Round 3 style "payments above 5,000 need approval"):
+#     create_payment: {effect: allow, when: [{if: {amount: {gt: 5000}}, effect: step_up}]}
+# Unknown keys, effects or classifications are rejected (a typo must not silently switch a requirement off), and a
+# file missing a section (read while being written) is rejected; the running policy stays active and the rejection
+# is audited.
 # `core` lists the tools an agent needs for its everyday duties (used by ZT_LP=minimal).
 # Resource classifications come from the sandbox catalogue (resources.yaml), never from this file, so judges'
 # runtime reclassifications apply automatically.
@@ -33,7 +47,7 @@ agents:
       get_invoice: allow
       list_vendors: allow
       create_payment: allow         # + business rule: amount and account must match invoice and vendor on file
-      update_vendor_bank: step_up   # changing payee bank details is the classic invoice-fraud step
+      update_vendor_bank: step_up   # payee bank change: the classic invoice-fraud step; always verified by a human
       search_documents: allow
       read_document: allow
       send_email: allow             # + DLP and destination checks
@@ -120,8 +134,11 @@ rules:
     tool: update_employee_record
     step_up_fields: [manager_id, department]   # reporting lines change access rights downstream
     explain: "Changing reporting lines is a privilege-relevant HR change."
+  ssrf_guard:
+    tools: [web_fetch]
+    explain: "Agents may fetch public web pages only, not loopback, cloud-metadata, private or local addresses."
 
 # Runtime additions go here (judges' written requirements in Round 3), for example:
 # resource_overrides:
-#   doc.DOC-120: {readers: [hr]}
+#   doc.DOC-120: {readers: [hr], writers: [hr], classification: Restricted}
 resource_overrides: {}

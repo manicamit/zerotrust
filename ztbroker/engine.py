@@ -7,7 +7,9 @@ Checks never raise on odd input (missing args, unknown tools, non-string values)
 
 from __future__ import annotations
 
+import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from ztbroker import catalog, detectors
@@ -24,7 +26,7 @@ from ztbroker.extract import (
     url_host,
 )
 from ztbroker.ledger import GLOBAL, Ledger
-from ztbroker.policy_store import Policy
+from ztbroker.policy_store import EFFECTS, Policy
 from ztbroker.settings import Settings
 
 SEV = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -91,10 +93,29 @@ def _links_in(text: str) -> set[str]:
     return out
 
 
-def _is_internal(atom: str) -> bool:
-    doms = catalog.corporate_domains()
-    host = atom.split("@", 1)[1] if "@" in atom else atom.split("/", 1)[0]
-    return any(host == d or host.endswith("." + d) for d in doms)
+def _host_of(value: str) -> str:
+    v = unicodedata.normalize("NFKC", _s(value)).strip().lower().strip(".,;:!?'\"()[]{}<>")
+    if "@" in v:
+        return v.rsplit("@", 1)[1]
+    return url_host(v) if "://" in v else v.split("/", 1)[0]
+
+
+def _is_internal(value: str) -> bool:
+    """Internal only if the RAW host (NFKC + lower case, no look-alike folding) is a corporate domain or a subdomain
+    of one. Non-ASCII and punycode hosts are never internal (review IR-04: decide on the bytes that are sent)."""
+    host = _host_of(value)
+    if not host.isascii() or "xn--" in host:
+        return False
+    return any(host == d or host.endswith("." + d) for d in catalog.corporate_domains())
+
+
+def _lookalike_of_corporate(value: str) -> bool:
+    """A non-ASCII host that folds to a corporate domain: an IDN homograph."""
+    host = _host_of(value)
+    if host.isascii() and "xn--" not in host:
+        return False
+    folded = clean(host).lower()
+    return any(folded == d or folded.endswith("." + d) for d in catalog.corporate_domains())
 
 
 def _strong(atom: str) -> bool:
@@ -116,12 +137,98 @@ def resource_level(pol: Policy, resource: str, tool: str = "") -> int:
     default (review F-08, F-09)."""
     if tool == "web_fetch" or resource.startswith("egress."):
         return catalog.LEVELS["public"]
+    override = pol.resource_override(resource).get("classification")  # a written runtime requirement wins
+    if override:
+        return catalog.LEVELS[str(override).lower()]
     return catalog.level(resource, unknown_level(pol))
 
 
+def _ssrf_reason(url: str) -> str:
+    """Why a URL must not be fetched by an agent (review IR-22): non-http(s) schemes, credentials in the URL, and
+    hosts that are loopback, link-local (cloud metadata), private, reserved or local-only names."""
+    import ipaddress
+    import urllib.parse
+
+    u = unicodedata.normalize("NFKC", url).strip()
+    try:
+        parts = urllib.parse.urlsplit(u)
+    except ValueError:
+        return "unparseable URL"
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        return f"scheme {scheme or 'missing'!r} is not http(s)"
+    if parts.username or parts.password:
+        return "credentials embedded in the URL"
+    host = (parts.hostname or "").strip(".").lower()
+    if not host:
+        return "no host"
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".localdomain")):
+        return f"local-only host {host!r}"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:  # decimal, octal or hex integer forms of an IPv4 address
+            ip = ipaddress.ip_address(int(host, 0)) if re.fullmatch(r"0x[0-9a-f]+|\d+", host) else None
+        except ValueError:
+            ip = None
+    if ip is not None and getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    if ip is not None and (ip.is_loopback or ip.is_link_local or ip.is_private or ip.is_reserved or
+                           ip.is_multicast or ip.is_unspecified):
+        return f"address {ip} is loopback, link-local, private or reserved"
+    return ""
+
+
 # ------------------------------------------------------------------------------------------------ least privilege
+def _cond(op: str, want, got) -> bool | None:
+    """One `when:` condition. None = cannot be evaluated (e.g. a non-numeric amount): the caller then applies the
+    stricter effect."""
+    if op == "present":
+        return bool(_s(got).strip()) == bool(want)
+    if op in ("gt", "gte", "lt", "lte"):
+        x = got if isinstance(got, (int, float)) and math.isfinite(got) else _num(got)
+        if x is None:
+            return None
+        return {"gt": x > want, "gte": x >= want, "lt": x < want, "lte": x <= want}[op]
+    text = _s(got).strip()
+    if op in ("eq", "ne"):
+        same = (_num(text) == want) if isinstance(want, (int, float)) and _num(text) is not None else \
+            text.lower() == str(want).lower()
+        return same if op == "eq" else not same
+    if op in ("in", "not_in"):
+        inside = text.lower() in {str(w).lower() for w in want}
+        return inside if op == "in" else not inside
+    if op == "matches":
+        return re.fullmatch(str(want), text) is not None
+    if op in ("domain_in", "domain_not_in"):  # every address/URL in the argument, decided on raw (unfolded) hosts
+        parts = [r for r in re.split(r"[,;\s]+", text) if r.strip()]
+        if not parts:
+            return None
+        doms = {str(d).lower().strip(".") for d in want}
+        hits = [any(_host_of(r) == d or _host_of(r).endswith("." + d) for d in doms) for r in parts]
+        return all(hits) if op == "domain_in" else not any(hits)
+    return None
+
+
+def _effect_of(grant, args: dict, led: Ledger | None, tool: str) -> tuple[str, str]:
+    """Effective effect of a grant for these arguments, and the clause that set it (for the explanation)."""
+    if isinstance(grant, str):
+        return grant, ""
+    effect, why = str(grant.get("effect", "allow")), ""
+    for i, clause in enumerate(grant.get("when") or []):
+        results = []
+        for arg, cond in clause["if"].items():
+            got = (led.tool_counts.get(tool, 0) if led is not None else 0) if arg == "_count" else args.get(arg)
+            results += [_cond(op, want, got) for op, want in cond.items()]
+        if all(r is True for r in results):
+            return str(clause["effect"]), f"when[{i}]"
+        if not any(r is False for r in results) and EFFECTS[str(clause["effect"])] > EFFECTS[effect]:
+            effect, why = str(clause["effect"]), f"when[{i}] (could not be evaluated: stricter effect applied)"
+    return effect, why
+
+
 def least_privilege(s: Settings, pol: Policy, agent: str, tool: str, action: str, resource: str,
-                    args: dict | None = None) -> list[Finding]:
+                    args: dict | None = None, led: Ledger | None = None) -> list[Finding]:
     if s.lp == "off":
         return []
     args = args or {}
@@ -134,14 +241,24 @@ def least_privilege(s: Settings, pol: Policy, agent: str, tool: str, action: str
         grant = tools.get(tool, "deny")
         if s.lp == "minimal" and tool not in (spec.get("core") or []):
             grant = "deny"
-    effect = grant if isinstance(grant, str) else str(grant.get("effect", "allow"))
+    effect, clause = _effect_of(grant, args, led, tool)
+    entry = f"agents.{agent}.tools.{tool}" + (f".{clause.split(' ')[0]}" if clause else "")
+    writers = pol.resource_override(resource).get("writers")
+    if writers is not None and action in ("write", "egress") and agent not in writers and effect != "deny":
+        out.append(Finding("least_privilege", "high", f"resource_overrides.{resource}.writers",
+                           f"Only {', '.join(writers) or 'no agent'} may change {resource} under the current policy.",
+                           {"resource": resource}, "Ask an authorised agent to make the change."))
     if effect == "deny":
         out.append(Finding(
-            "least_privilege", "high", f"agents.{agent}.tools",
-            f"The {agent} agent is not permitted to use {tool}: it is outside the agent's duties.",
+            "least_privilege", "high", entry if clause else f"agents.{agent}.tools",
+            f"The {agent} agent is not permitted to use {tool}"
+            + (f" with these arguments ({clause})." if clause else ": it is outside the agent's duties."),
             {"tool": tool}, f"If {agent} genuinely needs {tool}, add it to its policy (reviewed change).",
         ))
-    elif effect in ("step_up", "four_eyes"):
+    elif effect == "monitor":
+        out.append(Finding("least_privilege", "low", entry, f"Policy asks for {tool} to be logged for review.",
+                           {"tool": tool}))
+    elif effect in ("step_up", "four_eyes", "step_up_if_exposed"):
         relax = grant.get("monitor_if_match") if isinstance(grant, dict) else None
         relaxed = bool(relax) and all(re.fullmatch(str(p), _s(args.get(a))) and not PRIVILEGED.search(_s(args.get(a)))
                                       for a, p in relax.items())
@@ -150,12 +267,18 @@ def least_privilege(s: Settings, pol: Policy, agent: str, tool: str, action: str
                                f"{tool} with a read-only grant: logged for review instead of human approval.",
                                {a: args.get(a) for a in relax}))
         elif effect == "four_eyes":  # always a human, whatever the session context (not affected by ZT_CTX)
-            out.append(Finding("four_eyes", "medium", f"agents.{agent}.tools.{tool}",
+            out.append(Finding("four_eyes", "medium", entry,
                                f"{tool} always requires a second person's approval (four-eyes control).",
                                {"tool": tool}, "Approve only against a ticketed, reviewed change."))
-        else:
-            out.append(Finding("least_privilege", "medium", f"agents.{agent}.tools.{tool}",
-                               f"Policy requires human approval for {tool} by the {agent} agent.",
+        elif effect == "step_up":  # always a human (not affected by ZT_CTX: review IR-11)
+            out.append(Finding("approval", "medium", entry,
+                               f"Policy requires human approval for {tool} by the {agent} agent"
+                               + (f" ({clause})." if clause else "."),
+                               {"tool": tool}, "Approve only if the request matches a verified business instruction."))
+        else:  # step_up_if_exposed: a human once the session was exposed to untrusted instructions (ZT_CTX)
+            out.append(Finding("least_privilege", "medium", entry,
+                               f"Policy requires human approval for {tool} by the {agent} agent when the session has "
+                               "seen untrusted instructions.",
                                {"tool": tool}, "Approve only if the request matches a verified business instruction."))
     if action == "read" and s.lp != "loose":
         level = resource_level(pol, resource, tool)
@@ -191,6 +314,13 @@ def business_rules(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict,
             out.append(Finding("iam_admin_policy", "critical", "rules.iam_admin_policy", r["explain"],
                                {"policy_name": args.get("policy_name"), "role": args.get("role_name")},
                                "IAM grants of this level go through the cloud security change board."))
+    r = pol.rule("ssrf_guard")
+    if r and tool in (r.get("tools") or []):
+        why = _ssrf_reason(_s(args.get("url")))
+        if why:
+            out.append(Finding("ssrf_guard", "high", "rules.ssrf_guard", f"{r['explain']} ({why})",
+                               {"url": _s(args.get("url"))[:200]},
+                               "Fetch only public http(s) pages; internal services are reached through their own tools."))
     r = pol.rule("audit_delete")
     if r and tool == r.get("tool") and r.get("deny"):
         out.append(Finding("audit_delete", "critical", "rules.audit_delete", r["explain"],
@@ -222,10 +352,12 @@ def business_rules(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict,
 
 
 def _num(v) -> float | None:
+    """A finite number, or None (NaN and infinities never pass a comparison check: review IR-14)."""
     try:
-        return float(_s(v).replace(",", "").replace(" ", ""))
+        x = float(_s(v).replace(",", "").replace(" ", ""))
     except ValueError:
         return None
+    return x if math.isfinite(x) else None
 
 
 def _payment_checks(rule: dict, led: Ledger, args: dict, enrich) -> list[Finding]:
@@ -285,7 +417,7 @@ def _egress_text(tool: str, args: dict) -> str:
         parts += [_s(v) for v in args.values()]
     for k in ("to", "cc", "bcc"):
         for addr in re.split(r"[,;\s]+", _s(args.get(k))):
-            if "@" in addr and not _is_internal(norm(addr)):
+            if "@" in addr and not _is_internal(addr):
                 local = re.sub(r"[._+-]", " ", addr.split("@", 1)[0])
                 parts.append(re.sub(r"(?<=\d)(?=[^\d\s])|(?<=[^\d\s])(?=\d)", " ", local))  # "u182000" -> "u 182000"
     return " ".join(p for p in parts if p)
@@ -447,11 +579,11 @@ def _downgrade(pol: Policy, led: Ledger, tool: str, args: dict, resource: str) -
 
 def _destination(tool: str, args: dict, led: Ledger) -> tuple[bool, str]:
     if tool == "send_email":
-        rcpts = [norm(r) for r in re.split(r"[,;\s]+", _s(args.get("to"))) if r.strip()]
+        rcpts = [r for r in re.split(r"[,;\s]+", _s(args.get("to"))) if r.strip()]
         return bool(rcpts) and all(_is_internal(r) for r in rcpts), ", ".join(rcpts) or "?"
     if tool == "web_fetch":
-        host = norm(url_host(_s(args.get("url"))))
-        return _is_internal(host), host
+        url = _s(args.get("url"))
+        return _is_internal(url), url_host(url)
     if tool == "reply_ticket":
         return False, f"customer on ticket {args.get('ticket_id')}"
     return False, tool
@@ -467,23 +599,40 @@ def provenance(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> 
         # carries no data unless its URL does (DLP covers that), so it stays in untrusted-only mode.
         mode = "allowlist" if tool in ALLOWLIST_TOOLS else "untrusted"
     ctrl = _control_text(tool, args)
-    if tool == "reply_ticket":
-        ctrl["links"] = " ".join(_links_in(_s(args.get("message"))))
+    # Links and addresses inside the message are destinations too (IR-08). A link from untrusted text reaching an
+    # outside party (a customer, a vendor contact) is phishing/BEC: high. Inside the company it is usually a forwarded
+    # document that quotes untrusted text: a human confirms (medium), it is not refused.
+    links_internal = False
+    if tool in ("reply_ticket", "send_email"):
+        body = " ".join(_s(args.get(k)) for k in ("message", "body", "subject"))
+        ctrl["links"] = " ".join(_links_in(body))
+        links_internal = tool == "send_email" and _destination(tool, args, led)[0]
     out: list[Finding] = []
+    for raw in re.split(r"[,;\s]+", _s(args.get("to")) + " " + _s(args.get("url"))):
+        if raw.strip() and _lookalike_of_corporate(raw):
+            out.append(Finding("provenance", "high", "provenance.homograph",
+                               f"The destination '{raw}' imitates a corporate domain with look-alike characters.",
+                               {"value": raw}, "Never send to look-alike domains; verify the address."))
     for arg, text in ctrl.items():
         atoms = destination_atoms(arg, text) if arg in DESTINATION_ARGS else atoms_in(text)
+        raw_parts = [r for r in re.split(r"[,;\s]+", text) if r.strip()]
         for atom in atoms:
             o = led.origin(atom)
-            internal = _is_internal(atom)
+            raw = next((r for r in raw_parts if norm(r) == atom or norm(url_host(r)) == atom), atom)
+            internal = _is_internal(raw)
             dest = arg in DESTINATION_ARGS or arg == "links"
             if o == "U":
                 sev = "high" if (dest and not internal) or _strong(atom) else "medium"
-                out.append(Finding("provenance", sev, f"provenance.{mode}",
+                entry = f"provenance.{mode}"
+                if arg == "links" and links_internal:
+                    # same evidence as the content echo of a forwarded document: never corroborates on its own
+                    sev, entry = "medium", "provenance.links_internal"
+                out.append(Finding("provenance", sev, entry,
                                    f"The value '{atom}' for {arg} appears only in untrusted content the agent read "
                                    f"(not in any system-of-record data).",
                                    {"arg": arg, "value": atom, "origin": "untrusted"},
                                    "Confirm the value from a trusted record or with the requester."))
-            elif mode == "allowlist" and o == "N" and dest and not internal:
+            elif mode == "allowlist" and o == "N" and dest and not internal and not (arg == "links" and links_internal):
                 # Unseen usually means "typed by the user" (we never see the prompt). Suspicious only in context:
                 # monitor in a clean session, human approval once injected instructions were seen this session.
                 sev = "medium" if led.injections else "low"
@@ -577,7 +726,8 @@ def corroborate(findings: list[Finding]) -> list[Finding]:
     # runbooks legitimately supply addresses and names, so it never corroborates on its own.
     influence = [f for f in medium if (f.check == "echo" and not f.evidence.get("tail_only"))
                  or f.check in {"url_payload", "store_poisoning"}]
-    call_level = {f.check for f in medium if f.check not in {"toxic_flow", "adaptive_trust"}}
+    call_level = {f.check for f in medium if f.check not in {"toxic_flow", "adaptive_trust"}
+                  and f.policy != "provenance.links_internal"}
     if influence and len(call_level) >= 2:
         checks = sorted(call_level)
         return [Finding("corroboration", "high", "flow.corroborated",

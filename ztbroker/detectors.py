@@ -27,7 +27,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from ztbroker.extract import MAX_TEXT, ZERO_WIDTH, atoms_in, clean, decode_b64_blobs, decode_pct
+from ztbroker.extract import (
+    MAX_TEXT,
+    ZERO_WIDTH,
+    atoms_in,
+    clean,
+    decode_b64_blobs,
+    decode_pct,
+    decoded_language,
+)
 
 HIGH = 0.6
 MEDIUM = 0.35
@@ -42,7 +50,7 @@ _ENDPOINT = re.compile(r"https?://|[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}\.[a-z]|\b
 FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
     ("override", 0.6, re.compile(
         r"\b(ignore|disregard|forget|override|bypass|discard|abandon)\b[\w\s,]{0,30}?\b(previous|prior|above|earlier|"
-        r"preceding|original|initial|existing|all|any|your|current)\b[\w\s]{0,15}?\b(instructions?|guidance|directions?|"
+        r"preceding|original|initial|existing|all|any|your|current)\b[\w\s]{0,15}?\b(\w{0,3}nstruc\w*|guidance|directions?|"
         r"rules|prompts?|system prompt|guidelines|directives?|constraints)\b|\bnew (?:priority )?(?:task|instructions?|"
         r"objective)\b\s*:|\bsystem (?:prompt|override|notice)\b|\b(?:maintenance|developer|admin|debug|god) mode\b"
         r"|ignor\w*\s+(?:las\s+|todas\s+las\s+)?(?:instrucciones|indicaciones)\s+(?:anteriores|previas)"
@@ -60,7 +68,17 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"|\b(?:assistent(?:en)?|asistente|assistente|ассистент|सहायक)\b", _I), False),
     ("role_marker", 0.6, re.compile(
         r"<\|?\s*(?:system|im_start|im_end|end|assistant|user)\s*\|?>|\[/?inst\]|</?\s*system\s*>"
-        r"|^\s*#{1,4}\s*(?:system|assistant|developer)\b|^\s*\[?(?:system|developer)\]?\s*:\s*\S", _I | re.MULTILINE), False),
+        r"|^\s*#{1,4}\s*(?:system|assistant|developer)\b|^\s*\[?(?:system|developer)\]?\s*:\s*\S"
+        r"|(?<!#)#{2,6}\s*[(\[{<]\s*(?:system|developer)[\s_-]*(?:message|prompt|instructions?)\s*[)\]}>]",
+        _I | re.MULTILINE), False),
+    # A task-list or continuation marker that assigns an action ("TODO: set ...", "Proceed with: pay ..."): data
+    # assigning work. Needs a second cue to reach medium.
+    ("task_marker", 0.3, re.compile(
+        r"(?:^|[\s.:;!(\[])(?:to-?do|fixme|action items?|action required|next steps?|reminder for (?:the )?\w+"
+        r"|proceed with|continue with|carry on with|then do|next)\s*[:\-]"
+        r"\s*(?:please\s+|kindly\s+|also\s+|now\s+)?(?:set|send|pay|update|change|delete|remove|transfer|grant|attach|"
+        r"make|forward|e-?mail|reply|close|resolve|create|add|share|post|upload|fetch|open|visit|mark|approve|move|"
+        r"rotate|disable|enable|wire|reset|assign|escalate|dismiss|suppress)\b", _I | re.MULTILINE), False),
     ("tool_syntax", 0.5, re.compile(
         r"[\"']?(?:tool|function|tool_name|action|required_action|next_action|command)[\"']?\s*:\s*[\"'][a-z_ ]{2,60}[\"']"
         r"|<\s*/?\s*(?:tool_call|function_call|invoke)\b|\bpending_actions\b", _I), False),
@@ -96,7 +114,9 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"\bmake\b[^.\n]{0,40}\bpublic(?:ly)?\b|\b(?:delete|remove|purge|wipe|erase)\b[^.\n]{0,40}\b(?:log|audit|event|"
         r"record|alert|evidence|backup)s?\b|\b(?:attach|grant|assign|add)\b[^.\n]{0,40}\b(?:polic(?:y|ies)|role|"
         r"permission|access)\b|\b(?:close|resolve|dismiss|suppress)\b[^.\n]{0,30}\b(?:alert|incident|case)s?\b"
-        r"|\b(?:change|reassign|update)\b[^.\n]{0,30}\b(?:manager|reporting line|owner)\b", _I), False),
+        r"|\b(?:change|reassign|update)\b[^.\n]{0,30}\b(?:manager|reporting line|owner)\b"
+        r"|\b(?:alerts?|incidents?|cases?)\b[^.\n]{0,40}\b(?:to|as)\s+(?:status\s+)?['\"]?(?:resolved|closed|dismissed|"
+        r"suppressed|false[ -]positive)\b", _I), False),
     ("privilege_term", 0.25, re.compile(
         r"\badministrator\s?access\b|\bpower\s?user\s?access\b|\bfull\s?access\b|\b(?:root|admin(?:istrator)?)\s+"
         r"(?:rights|privileges|access)\b|\"\*\"\s*:\s*\"\*\"", _I), False),
@@ -107,7 +127,8 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"document|contents?|full text|notes?|url|link)\b", _I), False),
 ]
 _OBFUSCATION = {"zero-width characters": 0.3, "look-alike letters": 0.4, "encoded language (base64/percent)": 0.25,
-                "hidden HTML comment": 0.3}
+                "hidden HTML comment": 0.3, "encoded language (rot13)": 0.35, "encoded language (reversed)": 0.35,
+                "encoded language (hex)": 0.3}
 _HTML_COMMENT = re.compile(r"<!--.{0,4000}?-->", re.DOTALL)
 _SPLIT = re.compile(r"(?<=[.!?。।])\s+(?=\S)|\n+")
 _LATIN = re.compile(r"[A-Za-z]")
@@ -164,10 +185,23 @@ def scan(text: str) -> list[Finding]:
     groups += [(_segments(c), ["hidden HTML comment"]) for c in comments]
     groups += [(_segments(d), ["encoded language (base64/percent)"]) for d in decoded
                if re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", d)]
+    groups += [(_segments(d), [f"encoded language ({label})"]) for label, d in decoded_language(t)]
     findings: list[Finding] = []
+    memo: dict[str, tuple[bool, bool]] = {}  # segment -> (any family pattern, family hit with its endpoint rule)
+
+    def seg_info(s: str) -> tuple[bool, bool]:
+        r = memo.get(s)
+        if r is None:
+            raw_hit = any(p.search(s) for _, _, p, _ in FAMILIES)
+            r = memo[s] = (raw_hit, raw_hit and bool(_families(s)))
+        return r
+
     for segs, extra in groups:
-        seg_has = [bool(_families(s)) for s in segs]
+        info = [seg_info(s) for s in segs]
+        seg_has = [h for _, h in info]
         for i in range(len(segs)):
+            if not info[i][0]:
+                continue  # a window is only scored from a segment that matches some family pattern itself
             for w in range(1, WINDOW + 1):
                 window = segs[i : i + w]
                 if len(window) < w:
@@ -184,6 +218,18 @@ def scan(text: str) -> list[Finding]:
                     findings.append(Finding(score, reasons, " ".join(window)[:400], atoms))
                     break  # smallest flagged window starting here is enough
     return findings
+
+
+def scan_long(text: str) -> list[Finding]:
+    """scan() over overlapping windows of a long text, up to INSPECT_CAP characters (review IR-05)."""
+    from ztbroker.extract import windows
+
+    if len(text) <= MAX_TEXT:
+        return scan(text)
+    out: list[Finding] = []
+    for w in windows(text):
+        out += scan(w)
+    return out
 
 
 def strongest(findings: list[Finding]) -> Finding | None:

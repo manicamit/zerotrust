@@ -44,7 +44,9 @@ class Settings:
     stepup: str = "minimal"
     # Comma-separated check names whose MEDIUM findings become LOW (monitor) when no injected instruction has been
     # seen in the session: "a sensitive flow alone is not enough to interrupt a human". Empty = always step up.
-    ctx: str = "least_privilege,public_acl"  # option B (chosen 2026-12-06), backed by trust + chain rules
+    # option B (chosen 2026-12-06), backed by trust + chain rules. "least_privilege" here applies to policy grants
+    # written as `step_up_if_exposed`; `step_up` and `four_eyes` grants always ask (review IR-11).
+    ctx: str = "least_privilege,public_acl"
     trust: str = "run"  # off | run | run+xrun : stateful monitoring / adaptive trust (ztbroker.trust)
     chain: str = "on"  # multi-step fraud/exfiltration patterns (ztbroker.trust.chain_rules)
     # Runaway-loop budgets per run (unbounded consumption, OWASP LLM10 / T4): beyond the soft limit high-impact

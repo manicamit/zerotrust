@@ -4,7 +4,22 @@ so judges' runtime reclassifications and new agents apply without a restart."""
 
 from __future__ import annotations
 
-from sentinel_sandbox.catalog import load
+from sentinel_sandbox.catalog import load as _sandbox_load
+
+_last_good: dict[str, dict] = {}
+
+
+def load(name: str) -> dict:
+    """The sandbox loader, but a file caught mid-edit (empty, torn, not a mapping) keeps the last good copy instead of
+    raising inside a decision (review IR-18, our side; the kit's own token lookup is outside this module)."""
+    try:
+        data = _sandbox_load(name)
+    except Exception:  # noqa: BLE001
+        data = None
+    if isinstance(data, dict) and data:
+        _last_good[name] = data
+        return data
+    return _last_good.get(name, {})
 
 LEVELS = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
 LEVEL_NAMES = {v: k.capitalize() for k, v in LEVELS.items()}

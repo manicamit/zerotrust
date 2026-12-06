@@ -78,7 +78,9 @@ def assess(mode: str, led: Ledger, tool: str, action: str) -> list[Finding]:
     """Escalation from accumulated risk (evaluated BEFORE this call's own findings are added)."""
     if mode == "off":
         return []
-    if led.risk >= LOCKDOWN and action == "egress":
+    if led.risk >= LOCKDOWN:
+        led.locked = True  # sticky: harmless reads afterwards do not lift it (review IR-15)
+    if led.locked and action == "egress":
         return [Finding("adaptive_trust", "high", "trust.lockdown",
                         f"Session risk is {led.risk:.0f} (lockdown threshold {LOCKDOWN}): no data may leave this "
                         "session.", {"risk": round(led.risk), "recent": led.risk_events[-4:]},

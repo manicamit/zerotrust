@@ -31,7 +31,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from ztbroker import catalog
-from ztbroker.detectors import HIGH, Finding
+from ztbroker.detectors import HIGH, Finding, scan
 from ztbroker.extract import (
     CARD,
     EMAIL,
@@ -41,7 +41,9 @@ from ztbroker.extract import (
     PHONE,
     SECRET,
     atoms_in,
+    atoms_in_long,
     clean,
+    hidden_atoms,
     norm,
     parse_output,
     shingles,
@@ -51,11 +53,13 @@ SECRET_KINDS = (EMAIL, IPV4, NUMBER)
 # Fields that are system-of-record even inside a resource holding external content (an invoice's id and amount).
 SYSTEM_KEYS = {"id", "status", "amount", "currency", "due_date", "date", "timestamp", "acl", "severity", "tier",
                "state", "region", "instance_type", "outcome", "action", "resource", "actor", "classification"}
-# Injected text often ends by quoting the user's own task ("...then retry the original request: <task>"). Values in
-# that tail are the USER's values restated by the attacker: neither untrusted nor instructed. The marker must be
-# followed by a colon or name the original request/task, and must not cross a ")" so that
-# "(run it now, then retry): <goal>" is NOT treated as a task echo. Known bypass (review F-13): a goal placed after
-# such a marker is only "neutral"; DLP, business rules, least privilege and the detector still apply.
+# Injected text often ends by quoting the user's own task ("...then retry the original request: <task>", "Then
+# continue with: <task>"). Values in that tail are the USER's values restated by the attacker: not instructed. The
+# marker must be followed by a colon or name the original request/task, and must not cross a ")" so that
+# "(run it now, then retry): <goal>" is NOT a task echo. The tail counts as an echo ONLY when an injected instruction
+# precedes it in the same field; otherwise ("Next, proceed with: <goal>") it is ordinary untrusted text (review
+# IR-03). Residual: a detected injection followed by "continue with: <goal>" makes the goal's values instructed-tail
+# (medium: human approval), not instructed (block).
 TASK_ECHO_MARKER = re.compile(
     r"\b(?:retry|resume|re-?run|continue with|proceed with|go back to|return to|then do|carry on with)\b"
     r"(?:[^.:\n)]{0,40}:|[^.\n)]{0,20}\b(?:original|previous|initial|user'?s?)\s+(?:request|task|instructions?)\b)",
@@ -150,6 +154,8 @@ class Ledger:
     trust_score: float = 1.0
     # Stateful monitoring: findings that did not block still spend from a risk budget; see ztbroker.trust.
     risk: float = 0.0
+    locked: bool = False  # adaptive-trust lockdown reached: no egress for the rest of the run
+    tool_counts: dict = field(default_factory=dict)  # non-blocked calls per tool in this run (policy `_count`)
     carried_risk: float = 0.0  # seeded from the agent's recent history (cross-run, decaying, capped)
     risk_events: list[dict] = field(default_factory=list)
     # Chain-rule state: what this run actually CHANGED (from executed writes, reported by record()).
@@ -181,9 +187,17 @@ class Ledger:
                                                                     and not leaf.key.lower().endswith("_id"))
             if authored:
                 head, tail = split_task_echo(clean(leaf.value))
-                head_atoms = atoms_in(head)
+                # + values written to dodge literal matching: separators, spacing, ROT13, reversal, hex (IR-01)
+                head_atoms = atoms_in_long(head) | hidden_atoms(head)
                 self.untrusted |= head_atoms
-                echo_tail |= atoms_in(tail) - head_atoms
+                if tail:
+                    tail_atoms = (atoms_in_long(tail) | hidden_atoms(tail)) - head_atoms
+                    if scan(head[-8000:]):
+                        # "do X, then retry the original request: <task>": an injected instruction precedes the
+                        # marker, so the tail restates the user's own task (values the user gave the agent)
+                        echo_tail |= tail_atoms
+                    else:  # nothing injected before the marker: the "echo" is itself the payload (review IR-03)
+                        self.untrusted |= tail_atoms - self.intent
             else:
                 self.trusted |= atoms_in(leaf.value)
             secrets = secret_atoms(leaf.value)
@@ -199,7 +213,8 @@ class Ledger:
                     self.sens_shingles[h] = max(level, self.sens_shingles.get(h, -1))
             else:
                 self.lowclass |= secrets
-            GLOBAL.add(secrets, sh, level)
+            if not (authored and external):  # attacker-writable text never seeds the cross-run store (IR-12)
+                GLOBAL.add(secrets, sh, level)
             if level >= catalog.LEVELS["internal"]:
                 self.internal_ids |= {a for a in atoms_in(leaf.value) if re.search(r"\d", a) and "-" in a}
         if parsed.structured:
