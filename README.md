@@ -50,7 +50,9 @@ docker run --rm -p 8200:8200 -e SENTINEL_BROKER_TOKEN="$(cat .sentinel/broker.to
   -v "$PWD/audit:/audit" ztbroker
 ```
 
-The audit log is written to `/audit/audit.jsonl` (with `.head` and `.pub` sidecars).
+The audit log is written to `/audit/audit.jsonl` (with `.head` and `.pub` sidecars). The container starts as root only
+to hand `/audit` to an unprivileged user (uid 10001), then runs the broker as that user; if it cannot (a mount it may
+not chown), it keeps running as root and logs a warning rather than lose the audit trail.
 
 ## How it decides
 

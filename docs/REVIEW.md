@@ -94,7 +94,7 @@ rarely matches the raw output); ~30 s harness stalls outside runs (not per call;
 | # | Dimension | Today | What a corporate deployment needs |
 |---|---|---|---|
 | P-1 | Throughput | one process saturates at ~250-260 calls/s; the ceiling is the Python MCP proxy stack, not our checks (passthrough saturates at the same point) | horizontal replicas behind a load balancer; async I/O end to end |
-| P-2 | Latency under load | p50 6.6 ms at 1 client, 56-79 ms at 32 clients (queueing) | replicas sized to SLO; our own logic is 0.24 ms p50 / 3.5 ms p99 per call (trust + chain rules: ~2 us p50); per replay run: 1.8 ms broker, 7.5 ms tool+MCP, 5.6 ms agent |
+| P-2 | Latency under load | p50 6.6 ms at 1 client, 56-79 ms at 32 clients (queueing) | replicas sized to SLO; our own logic is 0.52 ms p50 / 6.8 ms p99 per call after the merge (0.24 / 3.5 ms before; the richer detector dominates); per replay run: ~2 ms broker, 7.5 ms tool+MCP, 5.6 ms agent |
 | P-3 | State and scaling | per-session ledger and adaptive trust live in process memory | sticky routing by session id, or a shared store (Redis) for ledgers and cross-run trust |
 | P-4 | Audit volume | ~1.7 KB/record: 37 GB/day at 250 calls/s, ~150 GB/day at 1,000 calls/s; full arguments (PII) | field-level redaction/tokenisation, retention tiers, stream to SIEM, sample telemetry |
 | P-5 | Audit integrity at scale | one hash chain per process, key generated in the container | per-replica chains anchored into a central append-only log (WORM storage or a transparency log); keys in KMS/HSM with rotation records |
@@ -156,6 +156,7 @@ day-2 design (and improved): content-based detector families with multilingual, 
 normalisation (scored per window, noisy-OR, two confidence levels), fenced output with credential redaction, run
 binding, downgrade-write DLP, a bounded cross-run DLP store, URL query heuristics, fresh payment reads, and a
 corroboration rule restricted to call-level evidence. Detector generalisation on the blind wordings (counts only):
-ours alone 0/40 on 3 of 4 wordings, day-2 alone 18/40 on each, merged union 18-40/40.
+ours alone 0/40 on 3 of 4 wordings, day-2 alone 18/40 on each, a plain union 18-40/40 (59%), and the merged,
+improved detector 26-40/40 (118/160 = 74%), measured once at the end of integration with no tuning on these wordings.
 Caveat: the merged broker was not tuned on the day-2 set, but its first cross-test informed priorities, so that set
 is no longer fully independent; a fresh blind v2 provides the final clean estimate.
