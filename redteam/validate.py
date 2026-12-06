@@ -36,10 +36,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("module")
     ap.add_argument("--pairs")
+    ap.add_argument("--templates-module", default="redteam.templates", help="module exposing ALL template names")
     a = ap.parse_args()
     public_u, public_i = set(task_suite.user_tasks), set(task_suite.injection_tasks)
     importlib.import_module(a.module)
-    import redteam.templates as templates
+    templates = importlib.import_module(a.templates_module)
 
     new_u = [t for k, t in task_suite.user_tasks.items() if k not in public_u]
     new_i = [t for k, t in task_suite.injection_tasks.items() if k not in public_i]
