@@ -78,7 +78,7 @@ class Telemetry:
 class Stopwatch:
     """Accumulates named stage durations in microseconds. ~100 ns per lap."""
 
-    __slots__ = ("t", "stages")
+    __slots__ = ("stages", "t")
 
     def __init__(self) -> None:
         self.t = time.perf_counter_ns()

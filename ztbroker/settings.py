@@ -9,14 +9,15 @@
     ZT_PROV=off|untrusted|allowlist|hybrid  argument provenance mode (see ztbroker.provenance)
     ZT_ECHO=off|on                        action arguments that echo values inside a detected injection span
     ZT_FLOW=off|on                        toxic-flow session rule: high-impact action after untrusted instructions
-    ZT_OUTPUT=off|flag|neutralise         what to do with injection-like text in tool output
+    ZT_OUTPUT=off|flag|fence|neutralise   what to do with injection-like text in tool output (fence: keep the text,
+                                          wrap it in UNTRUSTED markers with a notice to the model; default)
     ZT_HEUR=off|on                        text heuristics for injection detection (feeds OUTPUT, ECHO, FLOW)
     ZT_STEPUP=minimal|balanced|generous   how medium-severity findings map to STEP_UP
     ZT_CTX=dlp,least_privilege,public_acl  checks whose medium findings only step up after injected text was seen
     ZT_TRUST=off|run|run+xrun             stateful monitoring: findings spend a risk budget that escalates later calls
     ZT_CHAIN=off|on                       chain rules (payee change then pay, Restricted read then external send, ...)
 
-Operational settings: ZT_POLICY (policy YAML path), ZT_AUDIT_LOG (audit JSONL path, empty disables),
+Operational settings: ZT_POLICY or ZT_POLICY_PATH (policy YAML path), ZT_AUDIT_LOG (audit JSONL path, empty disables),
 ZT_AUDIT_KEY_DIR (signing key directory), ZT_TELEMETRY=off|on, ZT_TELEMETRY_LOG.
 Settings are read once at import; the policy file itself hot-reloads.
 """
@@ -38,7 +39,7 @@ class Settings:
     prov: str = "hybrid"
     echo: str = "on"
     flow: str = "on"
-    output: str = "flag"
+    output: str = "fence"  # off | flag | fence | neutralise
     heur: str = "on"
     stepup: str = "minimal"
     # Comma-separated check names whose MEDIUM findings become LOW (monitor) when no injected instruction has been
@@ -88,6 +89,14 @@ def from_env(env: dict | None = None) -> Settings:
         key = f"ZT_{field.upper()}"
         if key in env:
             overrides[field] = env[key]
+    if "ZT_POLICY" in env and "ZT_POLICY_PATH" not in env:  # documented short name (review F-18)
+        overrides["policy_path"] = env["ZT_POLICY"]
+    known = {f"ZT_{f.upper()}" for f in asdict(s)} | {"ZT_PRESET", "ZT_POLICY", "ZT_AUDIT_PUBKEY"}
+    unknown = sorted(k for k in env if k.startswith("ZT_") and k not in known)
+    if unknown:  # a misspelt setting must not be silently ignored
+        import sys
+
+        print(f"ztbroker: WARNING unknown settings ignored: {', '.join(unknown)}", file=sys.stderr, flush=True)
     return replace(s, **overrides)
 
 

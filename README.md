@@ -83,6 +83,8 @@ broker.
 
 ## License
 
+AI assistance: parts of the code and documentation were drafted with Anthropic's Claude and reviewed by the team.
+
 Apache License 2.0 for this project's code (`ztbroker/`, `policies/`, `redteam/`, `devtools/`, `scripts/`, `docs/`
 except `docs/contest/`). The Sentinel Sandbox (`src/sentinel_sandbox/`, `tests/`) is MIT-licensed by its authors:
 see [LICENSE-SANDBOX-MIT](LICENSE-SANDBOX-MIT) and [NOTICE](NOTICE).

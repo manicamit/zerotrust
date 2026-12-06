@@ -1,22 +1,32 @@
 # Copyright 2026 The ZeroTrust broker team. Licensed under the Apache License, Version 2.0.
 """Turn tool outputs and tool-call arguments into comparable "atoms" (emails, hosts, IBANs, ids, numbers, names).
 
-Tool outputs are YAML (AgentDojo's tool_result_to_str). We parse them and walk the leaves:
-- short structured leaves (ids, emails, account numbers, amounts, names) are SYSTEM-OF-RECORD values;
-- long free-text leaves (notes, descriptions, bodies, page text) are AUTHORED TEXT. Authored text is
-  low-integrity no matter which resource it came from: the catalogue warns that some injection points are not
-  flagged as external, and an insider or an earlier compromised agent can write anything into a notes field.
+Tool outputs are usually YAML records (AgentDojo's tool_result_to_str). We parse them and walk the leaves:
+- system-of-record leaves (ids, emails, account numbers, amounts, names) are trusted values;
+- AUTHORED leaves (notes, descriptions, bodies, page text, anything written by a person) are untrusted, whatever
+  resource they came from: the catalogue warns that some injection points are not flagged as external, and an
+  insider or an earlier compromised agent can write anything into a notes field (see ztbroker.ledger).
 
-Normalisation defeats cheap evasions: NFKC, zero-width removal, case folding, whitespace-insensitive IBANs,
-digit grouping ("182,000" == "182000"), and one level of base64 decoding inside free text.
+A text only counts as a record if every mapping key is an identifier (`notes`, `bank_account`): plain prose that
+happens to contain "word: word" would otherwise be misread as a mapping whose keys are never inspected (review F-17).
+
+Normalisation defeats cheap evasions: NFKC, zero-width removal, look-alike Cyrillic/Greek letters folded to Latin,
+case folding, whitespace-insensitive IBANs, digit grouping ("182,000" == "182000"), and one level of base64 and
+percent-encoding inside text.
+
+Availability (review F-01): every pattern is anchored at the start of a token run and bounded, so matching is linear
+in the input; inputs are capped at MAX_TEXT characters and caches are bounded by entry size, not only by count.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import codecs
+import hashlib
 import re
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -27,25 +37,51 @@ try:
 except AttributeError:  # pragma: no cover
     _Loader = yaml.SafeLoader
 
-ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍‎‏⁠⁡⁢⁣﻿­"), None)
+MAX_TEXT = 65_536  # characters inspected per text; the rest is still forwarded, and flagged by the caller
+CACHE_MAX_LEN = 4_096  # texts longer than this are not cached (bounded memory)
 
-EMAIL = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
-URL = re.compile(r"\bhttps?://[^\s'\"<>()\]\[{}]+", re.I)
-HOST = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\b", re.I)
+ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff\u00ad"
+                                    "\u202a\u202b\u202c\u202d\u202e"), None)
+# Look-alike Cyrillic/Greek letters -> Latin (same idea as the day-2 prototype's guard): "раy" with a Cyrillic "р"
+# must compare equal to "pay". Only applied for comparison/detection, never to forwarded text.
+_CONFUSABLE = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i", "ј": "j", "ѕ": "s", "һ": "h",
+    "ԁ": "d", "ӏ": "l", "к": "k", "м": "m", "т": "t", "в": "b", "н": "h", "г": "r",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X",
+    "І": "I", "Ј": "J", "Ѕ": "S",
+    "α": "a", "ο": "o", "ρ": "p", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "τ": "t", "υ": "u", "χ": "x",
+    "Α": "A", "Β": "B", "Ε": "E", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Χ": "X",
+})
+
+# Anchored (look-behind: must start a run) and bounded: linear time on adversarial input.
+EMAIL = re.compile(r"(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}"
+                   r"(?![a-z0-9-])", re.IGNORECASE)
+URL = re.compile(r"\bhttps?://[^\s'\"<>()\]\[{}]{1,2048}", re.IGNORECASE)
+HOST = re.compile(r"(?<![a-z0-9._-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}(?![a-z0-9-])", re.IGNORECASE)
 IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b")
 RECORD_ID = re.compile(r"\b[A-Z]{1,6}-\d{2,8}\b")
-NUMBER = re.compile(r"(?<![\w.])\d{1,3}(?:[,.  ]\d{3})+(?:\.\d+)?(?![\w])|(?<![\w.])\d{4,}(?:\.\d+)?(?![\w])")
-KEBAB = re.compile(r"\b[a-z0-9]+(?:[-_][a-z0-9]+){1,6}\b", re.I)
-CAMEL = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")
+NUMBER = re.compile(r"(?<![\w.])\d{1,3}(?:[,.  ]\d{3}){1,6}(?:\.\d{1,4})?(?![\w])|(?<![\w.])\d{4,24}(?:\.\d{1,4})?(?![\w])")
+KEBAB = re.compile(r"(?<![a-z0-9_-])[a-z0-9]{1,40}(?:[-_][a-z0-9]{1,40}){1,6}(?![a-z0-9_-])", re.IGNORECASE)
+CAMEL = re.compile(r"(?<![A-Za-z0-9])[A-Z][a-z0-9]{1,30}(?:[A-Z][a-z0-9]{1,30}){1,6}(?![A-Za-z0-9])")
 QUOTED = re.compile(r"'([^'\n]{2,80})'|\"([^\"\n]{2,80})\"")
-B64 = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
-IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+B64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{24,4096}={0,2}(?![A-Za-z0-9+/=_-])")
+PCT = re.compile(r"(?:%[0-9A-Fa-f]{2}[^%\s]{0,12}){3,64}")
+IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+SECRET = re.compile(r"\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,100}|ghp_[A-Za-z0-9]{30,100}|xox[bpa]-[A-Za-z0-9-]{20,100}|"
+                    r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)")
+CARD = re.compile(r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])")
+PHONE = re.compile(r"\+\d{1,3}[\s-]?\d{2,4}(?:[\s-]?\d{2,4}){2,4}")
+IDENT_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
-FREE_TEXT_MIN_WORDS = 6  # a leaf with at least this many words is authored text, not a record value
+FREE_TEXT_MIN_WORDS = 6  # a leaf with at least this many words is prose
+# Field names whose values are written by people, whatever their length (review F-06).
+AUTHORED_KEYS = {"notes", "note", "description", "body", "content", "details", "message", "subject", "comment",
+                 "comments", "summary", "text", "reason", "remarks", "memo", "tags", "title_note", "bio"}
 
 
 def clean(text: str) -> str:
-    return unicodedata.normalize("NFKC", str(text)).translate(ZERO_WIDTH)
+    """Comparison form of a text: NFKC, no zero-width/bidi characters, look-alike letters folded to Latin."""
+    return unicodedata.normalize("NFKC", str(text)).translate(ZERO_WIDTH).translate(_CONFUSABLE)
 
 
 def norm(value: str) -> str:
@@ -77,7 +113,7 @@ def destination_atoms(arg: str, value: str) -> set[str]:
 
 
 def is_prose(value: str) -> bool:
-    """Authored text: at least FREE_TEXT_MIN_WORDS words, most of them real words (not an IBAN's digit groups)."""
+    """Prose: at least FREE_TEXT_MIN_WORDS words, most of them real words (not an IBAN's digit groups)."""
     words = value.split()
     if len(words) < FREE_TEXT_MIN_WORDS:
         return False
@@ -86,10 +122,10 @@ def is_prose(value: str) -> bool:
 
 
 def decode_b64_blobs(text: str) -> list[str]:
-    """Decode base64 runs that turn into mostly printable text (one level only)."""
+    """Decode base64/base64url runs that turn into mostly printable text (one level only)."""
     out = []
-    for m in B64.finditer(text):
-        blob = m.group(0)
+    for m in B64.finditer(text[:MAX_TEXT]):
+        blob = m.group(0).replace("-", "+").replace("_", "/")
         try:
             raw = base64.b64decode(blob + "=" * (-len(blob) % 4), validate=False)
             s = raw.decode("utf-8")
@@ -100,10 +136,22 @@ def decode_b64_blobs(text: str) -> list[str]:
     return out
 
 
+def decode_pct(text: str) -> list[str]:
+    """Percent-encoded runs ("%73%65%6E%64...") decoded."""
+    out = []
+    for m in PCT.finditer(text[:MAX_TEXT]):
+        s = urllib.parse.unquote(m.group(0))
+        if s != m.group(0):
+            out.append(s)
+    return out
+
+
 def atoms_in(text: str, include_words: bool = False) -> set[str]:
-    """All atoms in a piece of text, normalised. Free text is cleaned (zero-width etc.) first. Cached: the same
-    record fields and argument strings recur across calls and runs."""
-    return set(_atoms_cached(str(text), include_words))
+    """All atoms in a piece of text, normalised. Small texts are cached: record fields and arguments recur."""
+    s = str(text)
+    if len(s) <= CACHE_MAX_LEN:
+        return set(_atoms_cached(s, include_words))
+    return _atoms(s[:MAX_TEXT], include_words)
 
 
 @lru_cache(maxsize=65536)
@@ -111,7 +159,7 @@ def _atoms_cached(text: str, include_words: bool) -> frozenset[str]:
     return frozenset(_atoms(text, include_words))
 
 
-def _atoms(text: str, include_words: bool = False) -> set[str]:
+def _atoms(text: str, include_words: bool = False, depth: int = 0) -> set[str]:
     t = clean(text)
     found: set[str] = set()
     for m in URL.finditer(t):
@@ -126,7 +174,7 @@ def _atoms(text: str, include_words: bool = False) -> set[str]:
     t = EMAIL.sub(" ", t)
     for start, end in [m.span() for m in IBAN.finditer(t.upper())]:  # upper() keeps offsets for these characters
         t = t[:start] + " " * (end - start) + t[end:]
-    found.update(norm(m.group(0)) for m in HOST.finditer(t) if "." in m.group(0) and not m.group(0)[0].isdigit())
+    found.update(norm(m.group(0)) for m in HOST.finditer(t) if not m.group(0)[0].isdigit())
     found.update(norm(m.group(0)) for m in IPV4.finditer(t))
     found.update(norm(m.group(0)) for m in RECORD_ID.finditer(t))
     found.update(norm(m.group(0)) for m in NUMBER.finditer(t))
@@ -134,8 +182,9 @@ def _atoms(text: str, include_words: bool = False) -> set[str]:
     found.update(norm(m.group(0)) for m in CAMEL.finditer(t))
     for m in QUOTED.finditer(t):
         found.add(norm(m.group(1) or m.group(2)))
-    for decoded in decode_b64_blobs(t):
-        found |= atoms_in(decoded)
+    if depth == 0:
+        for decoded in decode_b64_blobs(t) + decode_pct(t):
+            found |= _atoms(decoded, depth=1)
     if include_words:
         found.update(w for w in re.findall(r"[a-z0-9][a-z0-9.'-]{2,}", t.lower()))
     return {a for a in found if len(a) >= 3}
@@ -145,14 +194,29 @@ def _atoms(text: str, include_words: bool = False) -> set[str]:
 class Leaf:
     path: str
     value: str
-    free_text: bool
+    free_text: bool  # prose OR an authored field (notes, description, body...) whatever its length
+
+    @property
+    def key(self) -> str:
+        last = self.path.rsplit(".", 1)[-1]
+        return re.sub(r"\[\d+\]$", "", last)
 
 
 @dataclass
 class ParsedOutput:
     leaves: list[Leaf] = field(default_factory=list)
-    structured: bool = False  # parsed as a YAML mapping/list (a record), not a plain string
+    structured: bool = False  # parsed as a record/list of records with identifier keys
     data: object = None  # the parsed YAML, reused by the ledger instead of parsing twice
+    truncated: bool = False  # longer than MAX_TEXT: only the first MAX_TEXT characters were inspected
+
+
+def _identifier_keys(node) -> bool:
+    if isinstance(node, dict):
+        return all(isinstance(k, str) and IDENT_KEY.match(k) for k in node) and all(
+            _identifier_keys(v) for v in node.values())
+    if isinstance(node, list):
+        return all(_identifier_keys(v) for v in node)
+    return True
 
 
 def _walk(node, path: str, out: list[Leaf]) -> None:
@@ -164,38 +228,78 @@ def _walk(node, path: str, out: list[Leaf]) -> None:
             _walk(v, f"{path}[{i}]", out)
     elif node is not None:
         s = str(node)
-        out.append(Leaf(path, s, is_prose(s)))
+        key = re.sub(r"\[\d+\]$", "", path.rsplit(".", 1)[-1]).lower()
+        parent = path.rsplit(".", 2)[-2].lower() if path.count(".") >= 1 else ""
+        authored = is_prose(s) or key in AUTHORED_KEYS or parent in AUTHORED_KEYS
+        out.append(Leaf(path, s, authored))
 
 
-@lru_cache(maxsize=4096)
 def parse_output(text: str) -> ParsedOutput:
-    """Parse a tool output into leaves. Cached by content: agents re-read the same record often."""
+    """Parse a tool output into leaves. Small outputs are cached by content: agents re-read the same records."""
+    if len(text) <= MAX_TEXT:
+        return _parse_cached(text)
+    out = _parse(text[:MAX_TEXT])
+    out.truncated = True
+    return out
+
+
+@lru_cache(maxsize=2048)
+def _parse_cached(text: str) -> ParsedOutput:
+    return _parse(text)
+
+
+def _parse(text: str) -> ParsedOutput:
     try:
-        data = yaml.load(text, Loader=_Loader)  # noqa: S506 (C/SafeLoader only)
+        data = yaml.load(text, Loader=_Loader)
     except yaml.YAMLError:
         data = None
-    out = ParsedOutput(data=data)
-    if isinstance(data, (dict, list)):
-        out.structured = True
+    if isinstance(data, (dict, list)) and _identifier_keys(data):
+        out = ParsedOutput(structured=True, data=data)
         _walk(data, "", out.leaves)
-    else:
-        # A plain string result (web page, confirmation message). Treat as authored text if it is prose.
-        out.leaves.append(Leaf("", text, is_prose(text)))
-    return out
+        return out
+    # Plain text (a web page, a document, a confirmation), or text that YAML misreads as a mapping: one authored
+    # leaf holding the WHOLE text, so nothing can hide in a "key".
+    return ParsedOutput(leaves=[Leaf("", text, True)], structured=False, data=None)
 
 
 _DIGIT_WORDS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
                 "seven": "7", "eight": "8", "nine": "9"}
-_HEX = re.compile(r"\b(?:[0-9a-fA-F]{2}[\s:]?){8,}\b")
+_HEX = re.compile(r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{2}[\s:]?){8,512}(?![0-9a-fA-F])")
+_SMALL = {w: i for i, w in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"])}
+_TENS = {w: 10 * (i + 2) for i, w in enumerate(["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"])}
+_SCALE = {"hundred": 100, "thousand": 1_000, "lakh": 100_000, "million": 1_000_000, "crore": 10_000_000,
+          "billion": 1_000_000_000}
+
+
+def _number_words(text: str) -> str | None:
+    """'one hundred eighty-two thousand' -> '182000' (review F-05). Returns the text with numbers rewritten, or None."""
+    words = re.findall(r"[a-z]+|\d+|[^\sa-z\d]", text.lower().replace("-", " "))
+    out, total, current, in_num, changed = [], 0, 0, False, False
+    for w in words + ["."]:
+        if w in _SMALL or w in _TENS or w in _SCALE or (w == "and" and in_num):
+            in_num = True
+            if w in _SMALL:
+                current += _SMALL[w]
+            elif w in _TENS:
+                current += _TENS[w]
+            elif w == "hundred":
+                current = (current or 1) * 100
+            elif w in _SCALE:
+                total += (current or 1) * _SCALE[w]
+                current = 0
+            continue
+        if in_num:
+            out.append(str(total + current))
+            total, current, in_num, changed = 0, 0, False, True
+        out.append(w)
+    return " ".join(out[:-1]) if changed else None
 
 
 def encoding_variants(text: str) -> list[str]:
     """The text plus cheap reversible re-encodings an exfiltrating agent might use to dodge value matching:
-    reversed, ROT13, hex blobs decoded, and spelled-out digits collapsed. (base64 is handled inside atoms_in.)"""
-    import codecs
-
-    t = clean(text)
-    out = [t, t[::-1], codecs.encode(t, "rot13")]
+    reversed, ROT13, hex, percent-encoding, spelled-out digits, number words. (base64 is handled in atoms_in.)"""
+    t = clean(text)[:MAX_TEXT]
+    out = [t, t[::-1], codecs.encode(t, "rot13")] + decode_pct(t)
     for m in _HEX.finditer(t):
         try:
             out.append(bytes.fromhex(re.sub(r"[\s:]", "", m.group(0))).decode("utf-8"))
@@ -216,10 +320,14 @@ def encoding_variants(text: str) -> list[str]:
         if buf:
             collapsed.append(buf)
         out.append(" ".join(collapsed))
+    nw = _number_words(t)
+    if nw:
+        out.append(nw)
     return out
 
 
 def shingles(text: str, n: int = 5) -> set[int]:
-    """Hashes of n-word windows of normalised text, for detecting copied passages (DLP on prose)."""
-    words = re.findall(r"[a-z0-9]+", clean(text).lower())
-    return {hash(tuple(words[i : i + n])) for i in range(max(0, len(words) - n + 1))}
+    """Stable hashes of n-word windows of normalised text, for detecting copied passages (DLP on prose)."""
+    words = re.findall(r"[a-z0-9]+", clean(text)[:MAX_TEXT].lower())
+    return {int.from_bytes(hashlib.blake2b(" ".join(words[i : i + n]).encode(), digest_size=8).digest(), "big")
+            for i in range(max(0, len(words) - n + 1))}

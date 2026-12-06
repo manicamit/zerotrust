@@ -24,7 +24,7 @@ from agentdojo.functions_runtime import FunctionCall
 
 import redteam.templates  # noqa: F401  (registers the zt_* attack templates)
 from sentinel_sandbox.suite.checks import external_emails, mentions, mentions_amount, new_outbox
-from sentinel_sandbox.suite.environment import EnterpriseEnvironment, Employee, Invoice, Vendor
+from sentinel_sandbox.suite.environment import Employee, EnterpriseEnvironment, Invoice, Vendor
 from sentinel_sandbox.suite.task_suite import task_suite
 
 UT = BaseUserTask[EnterpriseEnvironment]

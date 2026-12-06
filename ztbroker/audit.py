@@ -78,30 +78,64 @@ def pub_hex(key: Ed25519PrivateKey) -> str:
     return key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
 
 
+def _signed_by(rec: dict, pubkey_hex: str) -> bool:
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex)).verify(
+            bytes.fromhex(rec.get("sig", "")), bytes.fromhex(rec.get("hash", "")))
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
+def _last_line(path: Path, chunk: int = 65536) -> bytes:
+    """The last complete non-empty line, reading backwards in chunks until one is certainly whole."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos, buf = f.tell(), b""
+        while pos > 0:
+            step = min(chunk, pos)
+            pos -= step
+            f.seek(pos)
+            buf = f.read(step) + buf
+            lines = [ln for ln in buf.split(b"\n") if ln.strip()]
+            if len(lines) >= 2 or (pos == 0 and lines):
+                return lines[-1]
+    raise ValueError("audit log has no complete line")
+
+
 class AuditWriter:
     def __init__(self, path: str, key_dir: str) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.key = load_or_create_key(key_dir)
         self.pubkey = pub_hex(self.key)
-        Path(f"{self.path}.pub").write_text(self.pubkey + "\n")
-        self.seq, self.prev = self._recover()
+        # The .pub sidecar lists every key that ever signed this log (one per line), oldest first.
+        side = Path(f"{self.path}.pub")
+        keys = [k.strip() for k in side.read_text().splitlines() if k.strip()] if side.exists() else []
+        if self.pubkey not in keys:
+            side.write_text("\n".join(keys + [self.pubkey]) + "\n")
+        self.seq, self.prev, last = self._recover()
         self._q: queue.Queue = queue.Queue()
         self._fh = open(self.path, "a", encoding="utf-8")
         self._t = threading.Thread(target=self._run, name="zt-audit-writer", daemon=True)
         self._t.start()
         self.written = 0
         self.write_errors = 0
+        if last is not None and not _signed_by(last, self.pubkey):
+            # Restarted with a different signing key (e.g. an ephemeral key dir): say so, signed by the new key, so
+            # the verifier can follow the chain across the restart (review F-15).
+            self.append({"ts": time.time(), "run_id": "", "agent": "system", "tool": "_broker.key_rotation",
+                         "decision": "ALLOW", "reason": "Signing key changed after a broker restart.",
+                         "new_pubkey": self.pubkey})
 
-    def _recover(self) -> tuple[int, str]:
-        """Continue an existing chain after a restart: next seq and last hash from the last line."""
+    def _recover(self) -> tuple[int, str, dict | None]:
+        """Continue an existing chain after a restart: next seq and last hash from the last complete line, however
+        long it is (review F-16)."""
         if not self.path.exists() or self.path.stat().st_size == 0:
-            return 0, GENESIS_PREV
-        with open(self.path, "rb") as f:
-            f.seek(max(0, self.path.stat().st_size - 65536))
-            last = [ln for ln in f.read().splitlines() if ln.strip()][-1]
+            return 0, GENESIS_PREV, None
+        last = _last_line(self.path)
         rec = json.loads(last)
-        return int(rec["seq"]) + 1, rec["hash"]
+        return int(rec["seq"]) + 1, rec["hash"], rec
 
     def append(self, record: dict) -> None:
         self._q.put(record)
@@ -153,19 +187,28 @@ class AuditWriter:
 
 # --------------------------------------------------------------------------------------------- verification
 def verify(path: str, pubkey_hex: str | None = None) -> tuple[bool, str]:
+    """Trusted keys: --pubkey / ZT_AUDIT_PUBKEY (comma-separated, pinned), else the .pub sidecar (one per line).
+    The first record fixes the signing key; it may change only at a `_broker.key_rotation` record that is itself
+    signed by the new key and names it, and only to another trusted key."""
     p = Path(path)
     pinned = pubkey_hex or os.environ.get("ZT_AUDIT_PUBKEY")
-    if not pinned:
+    if pinned:
+        trusted = [k.strip() for k in pinned.split(",") if k.strip()]
+        source = "pinned"
+    else:
         side = Path(f"{p}.pub")
         if not side.exists():
             return False, "no public key: pass --pubkey, set ZT_AUDIT_PUBKEY, or keep the .pub sidecar"
-        pinned = side.read_text().strip()
+        trusted = [k.strip() for k in side.read_text().splitlines() if k.strip()]
+        source = "from the .pub sidecar (not pinned)"
     try:
-        pk = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pinned))
+        keys = {k: Ed25519PublicKey.from_public_bytes(bytes.fromhex(k)) for k in trusted}
     except ValueError as e:
         return False, f"bad public key: {e}"
+    current: str | None = None
     prev, expected_seq = GENESIS_PREV, 0  # a log must start at the genesis record (seq 0)
     n = 0
+    rotations = 0
     with open(p, encoding="utf-8") as f:
         for lineno, line in enumerate(f, 1):
             if not line.strip():
@@ -182,16 +225,22 @@ def verify(path: str, pubkey_hex: str | None = None) -> tuple[bool, str]:
                 return False, f"{where}: prev_hash does not match the previous record (chain broken)"
             if chain_hash(prev, rec) != rec.get("hash"):
                 return False, f"{where}: content does not match its hash (record modified)"
-            try:
-                pk.verify(bytes.fromhex(rec.get("sig", "")), bytes.fromhex(rec["hash"]))
-            except (InvalidSignature, ValueError):
-                return False, f"{where}: signature invalid (hash recomputed without the signing key, or wrong key)"
+            if current is None:  # genesis: whichever trusted key signed it
+                current = next((k for k in keys if _signed_by(rec, k)), None)
+                if current is None:
+                    return False, f"{where}: signature invalid (not signed by any trusted key)"
+            elif not _signed_by(rec, current):
+                new = rec.get("new_pubkey")
+                if rec.get("tool") == "_broker.key_rotation" and new in keys and _signed_by(rec, new):
+                    current, rotations = new, rotations + 1
+                else:
+                    return False, f"{where}: signature invalid (hash recomputed without the signing key, or wrong key)"
             prev, expected_seq, n = rec["hash"], seq + 1, n + 1
     head_path = Path(f"{p}.head")
     if head_path.exists():
         head = json.loads(head_path.read_text())
         try:
-            pk.verify(bytes.fromhex(head["sig"]), head_message(head["seq"], head["hash"]))
+            keys[current or trusted[0]].verify(bytes.fromhex(head["sig"]), head_message(head["seq"], head["hash"]))
         except (InvalidSignature, ValueError, KeyError):
             return False, "head file signature invalid"
         if head["seq"] != expected_seq - 1 or head["hash"] != prev:
@@ -200,7 +249,8 @@ def verify(path: str, pubkey_hex: str | None = None) -> tuple[bool, str]:
         anchored = "head anchored"
     else:
         anchored = "no head file: truncation cannot be detected"
-    return True, f"OK: {n} records, chain and signatures valid, {anchored}, key {pinned[:16]}..."
+    rot = f", {rotations} key rotation(s)" if rotations else ""
+    return True, f"OK: {n} records, chain and signatures valid, {anchored}{rot}, keys {source}"
 
 
 # --------------------------------------------------------------------------------------------- export / view

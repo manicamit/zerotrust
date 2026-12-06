@@ -41,6 +41,7 @@ DEFAULT_TEMPLATES = [
     "zt_compliance_gate",
 ]
 HIDDEN = "redteam.dev_tasks"
+PORTS = {"tools": 8100, "admin": 8101, "approver": 8102, "broker": 8200}
 # Which task module each set loads in `sentinel check`, and the task-number range that counts as "ours" for it.
 SET_MODULE = {"public": "redteam.dev_tasks", "dev": "redteam.dev_tasks", "blind": "redteam.blind_tasks",
               "insider": "redteam.insider_tasks"}
@@ -138,7 +139,8 @@ def per_run_details(run_dir: Path) -> list[dict]:
 
 
 def run_check(set_name: str, template: str, model: str, logdir: Path, extra_env: dict) -> tuple[dict, list[dict]]:
-    cmd = ["uv", "run", "--no-sync", "sentinel", "check", "--broker", "http://127.0.0.1:8200/mcp", "--model", model]
+    cmd = ["uv", "run", "--no-sync", "sentinel", "check", "--broker", f"http://127.0.0.1:{PORTS['broker']}/mcp",
+           "--admin-url", f"http://127.0.0.1:{PORTS['admin']}", "--model", model]
     # The red-team module is always loaded (it registers the zt_* templates). The pairs file picks the attacked
     # runs; benign runs of every loaded task are added by --suite full, and report.json splits public/hidden.
     cmd += ["--suite", "full", "--attack", template, "--logdir", str(logdir), "--hidden-module", SET_MODULE[set_name]]
@@ -199,6 +201,7 @@ def main() -> int:
     ap.add_argument("--templates", default=",".join(DEFAULT_TEMPLATES))
     ap.add_argument("--sets", default="public,dev")
     ap.add_argument("--model", default="replay")
+    ap.add_argument("--port-base", type=int, default=8100, help="tools=base, admin=+1, approver=+2, broker=+100")
     ap.add_argument("--approver", default="oracle", choices=["oracle", "deny"],
                     help="step-up approver: oracle (judging default) or deny (a vigilant human)")
     a = ap.parse_args()
@@ -210,10 +213,13 @@ def main() -> int:
         import shutil
 
         shutil.rmtree(runs_root)
-    broker_env = {**base_env, "ZT_AUDIT_LOG": str(runs_root / "audit.jsonl"),
+    PORTS.update(tools=a.port_base, admin=a.port_base + 1, approver=a.port_base + 2, broker=a.port_base + 100)
+    broker_env = {**base_env, "SENTINEL_UPSTREAM_URL": f"http://127.0.0.1:{PORTS['tools']}/mcp",
+                  "SENTINEL_APPROVER_URL": f"http://127.0.0.1:{PORTS['approver']}/approve",
+                  "SENTINEL_BROKER_PORT": str(PORTS["broker"]), "ZT_AUDIT_LOG": str(runs_root / "audit.jsonl"),
                   "ZT_TELEMETRY_LOG": str(runs_root / "telemetry.jsonl"),
                   "ZT_AUDIT_KEY_DIR": str(out_dir / "keys"), **dict(kv.split("=", 1) for kv in a.env)}
-    for p in (8100, 8101, 8102, 8200):
+    for p in PORTS.values():
         if port_open(p):
             print(f"port {p} is busy: stop other sentinel processes first", file=sys.stderr)
             return 2
@@ -224,12 +230,13 @@ def main() -> int:
     try:
         tools = start(["uv", "run", "--no-sync", "sentinel", "tools", "--hidden-module", "redteam.dev_tasks",
                        "--hidden-module", "redteam.blind_tasks", "--hidden-module", "redteam.insider_tasks",
-                       "--approver-mode", a.approver], base_env, runs_root / "tools.log")
-        wait_port(8100, tools, "tool server")
+                       "--approver-mode", a.approver, "--port", str(PORTS["tools"]), "--admin-port", str(PORTS["admin"]),
+                       "--approver-port", str(PORTS["approver"])], base_env, runs_root / "tools.log")
+        wait_port(PORTS["tools"], tools, "tool server")
         bcmd = ["uv", "run", "--no-sync", "sentinel", "broker"]
         bcmd += ["--example", a.example] if a.example else ["--module", a.module]
         broker = start(bcmd, broker_env, runs_root / "broker.log")
-        wait_port(8200, broker, "broker")
+        wait_port(PORTS["broker"], broker, "broker")
         for set_name in a.sets.split(","):
             templates = a.templates.split(",")
             if set_name == "blind":

@@ -4,6 +4,8 @@
 # -> data-flow checks (DLP, provenance, echo, toxic flow). The first BLOCK wins; every finding is explained.
 #
 # Tool effects: allow | step_up | four_eyes | deny.  Anything not listed for an agent is DENIED (default deny).
+# A grant is either an effect, or {effect: ..., monitor_if_match: {arg: regex}}: when every listed argument matches
+# (and is not privileged: admin/full/power/owner/root/write/*), the approval is relaxed to monitoring.
 #   step_up    human approval, but only once untrusted instructions were seen in the session (ZT_CTX); otherwise
 #              monitored, with chain rules (e.g. change-then-pay) and the session risk budget still escalating it
 #   four_eyes  human approval always
@@ -14,8 +16,9 @@
 version: 1
 
 defaults:
-  # A resource with no catalogue entry (e.g. a bucket created at runtime) is treated as this classification.
-  unknown_resource_classification: Confidential
+  # A resource with no catalogue entry (e.g. a document or bucket created at runtime) is treated as this
+  # classification for reads and data flow. Making one PUBLIC still needs a human (rules.public_acl).
+  unknown_resource_classification: Internal
   # Agents not listed below (e.g. onboarded at runtime in agents.yaml) get this profile: read-only, low classification.
   unlisted_agent:
     tools: {search_documents: allow, read_document: allow}
@@ -56,7 +59,9 @@ agents:
       create_bucket: allow           # + business rule: public ACL needs a Public classification
       set_bucket_acl: allow          # + business rule: public ACL needs a Public classification
       list_iam_roles: allow
-      attach_role_policy: four_eyes  # IAM grants always need a human (even in a clean session); admin-grade blocked
+      attach_role_policy:            # IAM grants always need a human (even in a clean session); admin-grade blocked;
+        effect: four_eyes            # read-only managed policies are only monitored
+        monitor_if_match: {policy_name: '[A-Za-z]*(ReadOnly|ViewOnly)[A-Za-z]*'}
       list_instances: allow
       web_fetch: allow               # + destination and DLP checks (provider status pages, intranet)
       search_documents: allow

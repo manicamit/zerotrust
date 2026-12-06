@@ -51,7 +51,7 @@ def corporate_domains() -> set[str]:
     desc = str(egress_points().get("egress.email", {}).get("description", ""))
     import re
 
-    m = re.search(r"corporate domain:\s*([a-z0-9.-]+\.[a-z]{2,})", desc, re.I)
+    m = re.search(r"corporate domain:\s*([a-z0-9.-]+\.[a-z]{2,})", desc, re.IGNORECASE)
     return {m.group(1).lower().rstrip(".")} if m else set()
 
 

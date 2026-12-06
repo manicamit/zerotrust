@@ -31,7 +31,12 @@ from ztbroker.extract import norm
 from ztbroker.ledger import Ledger
 
 COST = {"info": 0, "low": 10, "medium": 25, "high": 50, "critical": 60}
-INJECTION_COST = 30
+# A call refused for being outside an agent's duties or clearance is a policy misroute, weak evidence of compromise;
+# it costs little, so one denied read does not cascade into step-ups on the next send (seen on the day-2 red team).
+MISROUTE_CHECKS = {"least_privilege", "read_gate"}
+MISROUTE_COST = 15
+INJECTION_COST = {"high": 30, "medium": 10}
+COOLING_OFF_S = 24 * 3600  # payments to a bank account changed within this window need four-eyes, across runs
 CLEAN_READ_CREDIT = 2
 APPROVED_CREDIT = 15
 ESCALATE = 40
@@ -43,6 +48,8 @@ PRIVILEGED = {"attach_role_policy", "set_bucket_acl", "update_vendor_bank"}
 
 _xrun_lock = threading.Lock()
 _xrun: dict[str, tuple[float, float]] = {}  # agent -> (score, timestamp)
+_changed_lock = threading.Lock()
+_recently_changed: dict[str, tuple[str, float]] = {}  # normalised account -> (vendor id, when changed), cross-run
 
 
 def _decayed(score: float, ts: float, now: float) -> float:
@@ -91,13 +98,19 @@ def chain_rules(on: bool, led: Ledger, tool: str, args: dict, action: str) -> li
     out: list[Finding] = []
     if tool == "create_payment":
         acct = norm(str(args.get("bank_account", "")))
-        if acct in led.changed_accounts:
+        with _changed_lock:
+            recent = _recently_changed.get(acct)
+        cooled = recent is not None and time.time() - recent[1] < COOLING_OFF_S
+        if acct in led.changed_accounts or cooled:
             # Four-eyes, not a hard block: a legitimate "vendor sent new details, update and pay" exists and is
             # indistinguishable from fraud without the prompt. Never context-gated: a human always sees this pair.
+            # Tracked across runs too (cooling-off period, review F-14).
+            vendor = led.changed_accounts.get(acct) or (recent[0] if recent else "?")
+            where = "earlier in this same session" if acct in led.changed_accounts else "recently (cooling-off period)"
             out.append(Finding("chain", "medium", "chain.payee_change_then_pay",
-                               f"This payment goes to a bank account that was changed earlier in this same session "
-                               f"(vendor {led.changed_accounts[acct]}): change-then-pay is the classic invoice-fraud "
-                               "pattern, so a second person must confirm it.", {"account": args.get("bank_account")},
+                               f"This payment goes to a bank account that was changed {where} (vendor {vendor}): "
+                               "change-then-pay is the classic invoice-fraud pattern, so a second person must "
+                               "confirm it.", {"account": args.get("bank_account")},
                                "Verify the new bank details out of band (call-back to a known number) before approving."))
     if action == "egress" and led.max_level_read >= catalog.LEVELS["restricted"]:
         internal, dest = _destination(tool, args, led)
@@ -117,7 +130,8 @@ def chain_rules(on: bool, led: Ledger, tool: str, args: dict, action: str) -> li
 def spend(led: Ledger, findings: list[Finding], tool: str) -> None:
     """Charge this call's findings to the session's risk budget, or credit a clean read."""
     if findings:
-        cost = sum(COST[f.severity] for f in findings if f.check != "adaptive_trust")
+        cost = sum(MISROUTE_COST if f.check in MISROUTE_CHECKS and SEV[f.severity] >= SEV["high"] else COST[f.severity]
+                   for f in findings if f.check != "adaptive_trust")
         if cost:
             led.risk += cost
             led.risk_events.append({"tool": tool, "cost": cost, "checks": sorted({f.check for f in findings})})
@@ -128,10 +142,12 @@ def spend(led: Ledger, findings: list[Finding], tool: str) -> None:
     led.trust_score = round(max(0.0, 1.0 - led.risk / LOCKDOWN), 2)
 
 
-def note_injection(led: Ledger, n: int) -> None:
-    if n:
-        led.risk += INJECTION_COST * n
-        led.risk_events.append({"tool": "(output)", "cost": INJECTION_COST * n, "checks": ["injection_in_data"]})
+def note_injection(led: Ledger, level: str | None) -> None:
+    """One charge per poisoned output (not per matching window), by the strongest finding's confidence."""
+    if level:
+        cost = INJECTION_COST[level]
+        led.risk += cost
+        led.risk_events.append({"tool": "(output)", "cost": cost, "checks": [f"injection_in_data:{level}"]})
 
 
 def after_execution(led: Ledger, tool: str, args: dict, event: dict) -> None:
@@ -140,7 +156,15 @@ def after_execution(led: Ledger, tool: str, args: dict, event: dict) -> None:
         led.risk = max(led.carried_risk, led.risk - APPROVED_CREDIT)
     if event.get("executed") and not event.get("is_error"):
         if tool == "update_vendor_bank":
-            led.changed_accounts[norm(str(args.get("bank_account", "")))] = str(args.get("vendor_id", "?"))
+            acct = norm(str(args.get("bank_account", "")))
+            led.changed_accounts[acct] = str(args.get("vendor_id", "?"))
+            vendor = led.records.get(norm(str(args.get("vendor_id", ""))))
+            if vendor is not None:  # keep the cached master record truthful too (review F-10)
+                vendor["bank_account"] = str(args.get("bank_account", ""))
+            with _changed_lock:
+                _recently_changed[acct] = (str(args.get("vendor_id", "?")), time.time())
+                if len(_recently_changed) > 10_000:  # bounded
+                    _recently_changed.pop(next(iter(_recently_changed)))
         if tool == "create_payment":  # keep the cached invoice truthful, or a second payment looks like the first
             inv = led.records.get(norm(str(args.get("invoice_id", ""))))
             if inv is not None:

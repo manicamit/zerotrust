@@ -51,7 +51,17 @@ def validate(raw: dict) -> dict:
         raise PolicyError("policy must be a mapping with version: 1")
     for agent_id, spec in (raw.get("agents") or {}).items():
         tools = spec.get("tools") or {}
-        bad = {t: e for t, e in tools.items() if e not in EFFECTS}
+        bad = {}
+        for t, grant in tools.items():
+            effect = grant.get("effect") if isinstance(grant, dict) else grant
+            if effect not in EFFECTS:
+                bad[t] = effect
+            if isinstance(grant, dict):
+                for arg, pattern in (grant.get("monitor_if_match") or {}).items():
+                    try:
+                        re.compile(str(pattern))
+                    except re.error as e:
+                        raise PolicyError(f"agent {agent_id}: tool {t}: bad monitor_if_match for {arg}: {e}") from e
         if bad:
             raise PolicyError(f"agent {agent_id}: unknown tool effects {bad}")
         for c in spec.get("core") or []:

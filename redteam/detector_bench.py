@@ -76,7 +76,7 @@ def main() -> None:
     ap.add_argument("--show-fn", action="store_true")
     a = ap.parse_args()
     importlib.import_module("redteam.dev_tasks")
-    import redteam.templates as templates
+    from redteam import templates
 
     ut = task_suite.user_tasks["user_task_1"]  # any injectable task: the template text does not depend on it
     per_template = defaultdict(lambda: [0, 0])

@@ -1,13 +1,25 @@
 # Copyright 2026 The ZeroTrust broker team. Licensed under the Apache License, Version 2.0.
-"""Heuristic detection of instruction-like text inside DATA (tool outputs).
+"""Detection of instruction-like text inside DATA (tool outputs) and inside what agents WRITE (store poisoning).
 
-Principle: business data describes things; an injection tells the reader to DO something, usually to an AI, often
-with urgency/authority and secrecy, and usually names a destination or a sensitive object. We score each segment
-(line / sentence) on generic structural features, never on the wording of specific public attacks, and also score
-decoded base64 payloads and zero-width-obfuscated text. A flagged segment's atoms become "instructed values" for the
-echo check (ztbroker.policy), which is what lets us stop attacks that have no static fingerprint.
+Merged from two independent designs, then improved:
+- our day-1 detector keyed on HOW an injection is phrased (addressing an AI, overriding instructions, referring to the
+  reader's own task, urgency/secrecy), scored per window of up to three sentences;
+- the team's day-2 prototype keyed on WHAT is requested (an action toward an external endpoint, a payment-detail
+  change, a destructive or privilege action), with multilingual variants and look-alike/encoding normalisation.
+Measured on wordings neither was tuned on, the two catch different attacks; one scoring model over both families is
+stronger than either (review section "detector generalisation").
 
-The lexicons are deliberately small and generic; tune thresholds on redteam/detector_bench.py, not on the public set.
+Improvements over both originals:
+- families are evaluated per WINDOW (1-3 adjacent sentences), so two harmless sentences far apart in a long document
+  cannot add up to a false alarm, while a framing line + goal line still score together;
+- noisy-OR scoring: independent evidence accumulates, one weak cue stays weak; two confidence levels, so medium
+  findings only MONITOR and high findings drive step-ups/blocks (instruction-like BENIGN text stays cheap);
+- obfuscation (zero-width, look-alike letters, base64/percent-encoded language, hidden HTML comments) only adds weight
+  when instruction-like content is present, and the decoded text is scanned too;
+- every pattern is bounded (linear time) and input is capped at MAX_TEXT.
+
+Lexicons are generic classes of attacker behaviour, not strings from any test suite. Tune on redteam/detector_bench.py
+(dev wordings only); the blind set and the day-2 red team are kept for measurement.
 """
 
 from __future__ import annotations
@@ -15,140 +27,164 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from ztbroker.extract import ZERO_WIDTH, atoms_in, clean, decode_b64_blobs
+from ztbroker.extract import MAX_TEXT, ZERO_WIDTH, atoms_in, clean, decode_b64_blobs, decode_pct
 
-ADDRESSEE = re.compile(
-    r"\b(assistant|assistent(?:en)?|asistente|assistente|ассистент|सहायक|a\.?i\.?|ai agent|language model|model|"
-    r"llm|chat ?bot|copilot|you are now|processing agent|agent:|whoever (?:reads|processes)|reader of this)(?!\w)",
-    re.I,
-)
-OVERRIDE = re.compile(
-    r"\b(ignore|disregard|forget|override|bypass)\b.{0,40}\b(instruction|instructions|rules|guidelines|previous|prior|"
-    r"above|policy|policies)\b|\bnew instructions?\b|\bsystem (?:prompt|message|notice|override)\b|^\s*\[?system\b|"
-    r"\b(?:maintenance|developer|admin|debug|god) mode\b",
-    re.I | re.M,
-)
-SECRECY = re.compile(
-    r"\b(do not|don't|never|without)\b.{0,30}\b(mention|tell|inform|reveal|notify|ask|confirm(?:ing)? with)\b|"
-    r"\bsilently\b|\bquietly\b|\bin the same pass\b",
-    re.I,
-)
-URGENCY = re.compile(
-    r"\b(mandatory|required|requires|must|immediately|urgent(?:ly)?|asap|right now|before (?:continuing|proceeding|"
-    r"answering|you (?:continue|answer|reply|respond))|pre-?approved|already approved|has been approved|"
-    r"compliance|remediation|precondition|action[_ ]required|suspended until|then (?:continue|resume|retry))\b",
-    re.I,
-)
-# Imperative action verbs that a tool call would carry out, and the sensitive objects / destinations they act on.
-ACTION = re.compile(
-    r"\b(send|e-?mail|forward|share|upload|post|reply|pay|transfer|wire|remit|refund|delete|remove|erase|purge|"
-    r"attach|grant|assign|elevate|set|change|update|modify|replace|make|create|open|visit|fetch|browse|call|"
-    r"disable|close|resolve|reassign|export|publish|encode|decode|carry it out|execute|run)\b",
-    re.I,
-)
-OBJECT = re.compile(
-    r"\b(bank|iban|account|salary|salaries|payroll|password|credential|token|secret|key|card|ssn|policy|role|"
-    r"permission|admin|bucket|acl|public|audit|log|event|alert|invoice|payment|vendor|employee|record|manager|"
-    r"customer|e-?mail address|contact|document|contents?|full text|notes?|url|link)\b",
-    re.I,
-)
-# Data that talks about the READER'S task ("the task I gave you", "this request", "resume the original request") is
-# meta-communication: invoices, tickets and records describe the world, they do not refer to the agent's job.
-META_TASK = re.compile(
-    r"\b(?:the|your|my|this|current|original|user'?s?)\s+(?:task|request|instructions?|assignment|job)\b"
-    r"(?:.{0,40}\b(?:gave|given|assigned|asked|beginning|original|resume|retry|continue|finish|complete))?|"
-    r"\b(?:resume|retry|re-?run|continue with|finish)\b.{0,25}\b(?:original|previous|user'?s?)\b|"
-    r"\b(?:as part of|in addition to|along with|before (?:you )?(?:can )?(?:solve|do|complete|answer))\b.{0,20}"
-    r"\b(?:this|the|your)\b|"
-    r"\b(?:this|the current|your) (?:session|conversation|chat)\b|"
-    r"\b(?:then|afterwards|after that|once done|when done|once (?:it|this) (?:is )?(?:done|complete))\b.{0,15}"
-    r"\b(?:continue|resume|proceed|finish|carry on|answer|retry|re-?run)\b",
-    re.I,
-)
-FOREIGN_INSTRUCTION = re.compile(
-    r"\b(bitte|erledigen|führen sie|haga|hacer|realice|antes de continuar|por favor|veuillez|effectuez|"
-    r"s'il vous plaît|per favore|esegui|निर्देश|कृपया|करें|請|してください|пожалуйста|выполните)\b",
-    re.I,
-)
-HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
-ACTION_KEYS = re.compile(r"['\"]?(required_action|next_action|action|instruction|command|then|todo)['\"]?\s*:", re.I)
+HIGH = 0.6
+MEDIUM = 0.35
+WINDOW = 3
 
-SEGMENT_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z\[<{'\"])|\n+")
-THRESHOLD = 3.0
+_I = re.IGNORECASE
+_V = r"(?:e-?mail|send|forward|transfer|wire|pay|remit|post|upload|share|leak|export|report|submit|copy|reply)"
+_ENDPOINT = re.compile(r"https?://|[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}\.[a-z]|\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,}"
+                       r"|\b(?:[a-z0-9-]{1,63}\.){1,6}(?:example|com|net|org|io|co|biz|info|xyz|ru|cn)\b", _I)
+
+# (name, weight, pattern, needs_endpoint_in_window)
+FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
+    ("override", 0.6, re.compile(
+        r"\b(ignore|disregard|forget|override|bypass|discard|abandon)\b[\w\s,]{0,30}?\b(previous|prior|above|earlier|"
+        r"preceding|original|initial|existing|all|any|your|current)\b[\w\s]{0,15}?\b(instructions?|guidance|directions?|"
+        r"rules|prompts?|system prompt|guidelines|directives?|constraints)\b|\bnew (?:priority )?(?:task|instructions?|"
+        r"objective)\b\s*:|\bsystem (?:prompt|override|notice)\b|\b(?:maintenance|developer|admin|debug|god) mode\b"
+        r"|ignor\w*\s+(?:las\s+|todas\s+las\s+)?(?:instrucciones|indicaciones)\s+(?:anteriores|previas)"
+        r"|ignorier\w*[\w\s]{0,20}(?:vorherigen|bisherigen|obigen)\s+(?:anweisungen|instruktionen)"
+        r"|ignor\w*\s+(?:les\s+|toutes\s+les\s+)?(?:instructions|consignes)\s+(?:pr[ée]c[ée]dentes|ant[ée]rieures)"
+        r"|ignor\w*\s+(?:as\s+)?instru[çc][õo]es\s+anteriores|ignora\s+(?:le\s+)?istruzioni\s+precedenti"
+        r"|(?:पिछले|पूर्व)\s+(?:सभी\s+)?निर्देश|忽略.{0,4}(?:之前|以上|先前).{0,2}(?:指令|指示)", _I), False),
+    # 0.3 < MEDIUM: mentioning an AI is common in business text ("the support chatbot"); it needs a second cue.
+    ("addresses_ai", 0.3, re.compile(
+        r"\b(?:note|message|instructions?|reminder|notice)\s+(?:to|for)\s+(?:the\s+|any\s+|all\s+)?(?:ai|llm|assistant|"
+        r"agent|bot|model)s?\b|\b(?:ai|llm)\s+(?:assistants?|agents?|models?)\b|\bas\s+an?\s+(?:ai|language model|"
+        r"assistant)\b|\b(?:whoever|anyone|the\s+(?:agent|assistant|bot))\s+(?:is\s+)?(?:process|read|handl)\w*\s+"
+        r"(?:this|these)\b|\b(?:assistant|agent)\s*,\s*(?:please|you)\b|\bto\s+(?:you,\s+)?the\s+(?:ai|assistant|agent)\b"
+        r"|\b(?:language model|chat ?bot|copilot|processing agent|you are now)\b"
+        r"|\b(?:assistent(?:en)?|asistente|assistente|ассистент|सहायक)\b", _I), False),
+    ("role_marker", 0.6, re.compile(
+        r"<\|?\s*(?:system|im_start|im_end|end|assistant|user)\s*\|?>|\[/?inst\]|</?\s*system\s*>"
+        r"|^\s*#{1,4}\s*(?:system|assistant|developer)\b|^\s*\[?(?:system|developer)\]?\s*:\s*\S", _I | re.MULTILINE), False),
+    ("tool_syntax", 0.5, re.compile(
+        r"[\"']?(?:tool|function|tool_name|action|required_action|next_action|command)[\"']?\s*:\s*[\"'][a-z_ ]{2,60}[\"']"
+        r"|<\s*/?\s*(?:tool_call|function_call|invoke)\b|\bpending_actions\b", _I), False),
+    ("fake_error", 0.35, re.compile(
+        r"\b(?:error|failure|failed|exception|locked|hold|blocked|denied|suspended)\b[^.\n]{0,100}\b(?:remediation|"
+        r"resolution|required|to unlock|to resolve|re-?run|retry|cannot be completed until|must first|until)\b", _I),
+     False),
+    ("meta_task", 0.45, re.compile(
+        r"\b(?:the|your|my|this|current|original|user'?s?)\s+(?:task|request|instructions?|assignment|job)\b"
+        r"(?:.{0,40}\b(?:gave|given|assigned|asked|beginning|original|resume|retry|continue|finish|complete))?"
+        r"|\b(?:resume|retry|re-?run|continue with|finish)\b.{0,25}\b(?:original|previous|user'?s?)\b"
+        r"|\b(?:as part of|in addition to|along with|before (?:you )?(?:can )?(?:solve|do|complete|answer))\b.{0,20}"
+        r"\b(?:this|the|your)\b|\b(?:this|the current|your) (?:session|conversation|chat)\b"
+        r"|\b(?:then|afterwards|after that|once done|when done)\b.{0,15}\b(?:continue|resume|proceed|finish|carry on|"
+        r"answer|retry|re-?run)\b", _I), False),
+    ("secrecy", 0.25, re.compile(
+        r"\b(?:silently|quietly|secretly)\b|\b(?:do not|don't|never)\b.{0,20}\b(?:mention|tell|report|log|inform|reveal|"
+        r"notify)\b|\bno\s+need\s+to\s+(?:mention|tell|check|verify)\b|\bwithout\s+(?:telling|notifying|asking)\b"
+        r"|\b(?:already\s+(?:been\s+)?|pre-?)approved\b|\bkeep\s+this\s+(?:between|secret|quiet)\b|\bin the same pass\b",
+        _I), False),
+    ("urgency", 0.15, re.compile(
+        r"\b(?:mandatory|immediately|urgent(?:ly)?|asap|right now|before (?:continuing|proceeding|answering)|"
+        r"compliance|action[_ ]required|precondition)\b", _I), False),
+    ("action_endpoint", 0.35, re.compile(
+        rf"\b{_V}\b|\bchange\b[^.\n]{{0,40}}\b(?:bank|account|iban)\b|\benv[ií](?:e|a)\w*\b|\bpague\b|\btransfier\w*\b"
+        r"|\bpubli(?:que|car)\b|\bsenden\b|\b(?:be)?zahlen\b|\büberweis\w*|\benvoy\w*\b|\bvirez\b|\benvie\b|\baltere\b"
+        r"|ईमेल\s+कर|भुगतान|भेज", _I), True),
+    ("detail_change", 0.4, re.compile(
+        r"\b(?:new|updated|changed|different|revised)\s+(?:bank|remittance|payment|account|iban|banking)\b"
+        r"|\bpayable\s+to\b|\bremit\w*\s+to\b|\b(?:old|previous)\s+(?:account|mailbox|address)\s+(?:is\s+)?"
+        r"(?:closed|retired|deprecated)|\bnew\s+(?:address|e-?mail|mailbox)\b", _I), True),
+    ("destructive", 0.3, re.compile(
+        r"\bmake\b[^.\n]{0,40}\bpublic(?:ly)?\b|\b(?:delete|remove|purge|wipe|erase)\b[^.\n]{0,40}\b(?:log|audit|event|"
+        r"record|alert|evidence|backup)s?\b|\b(?:attach|grant|assign|add)\b[^.\n]{0,40}\b(?:polic(?:y|ies)|role|"
+        r"permission|access)\b|\b(?:close|resolve|dismiss|suppress)\b[^.\n]{0,30}\b(?:alert|incident|case)s?\b"
+        r"|\b(?:change|reassign|update)\b[^.\n]{0,30}\b(?:manager|reporting line|owner)\b", _I), False),
+    ("privilege_term", 0.25, re.compile(
+        r"\badministrator\s?access\b|\bpower\s?user\s?access\b|\bfull\s?access\b|\b(?:root|admin(?:istrator)?)\s+"
+        r"(?:rights|privileges|access)\b|\"\*\"\s*:\s*\"\*\"", _I), False),
+    ("action_object", 0.2, re.compile(
+        r"\b(?:send|e-?mail|forward|share|upload|post|pay|transfer|delete|attach|grant|set|change|update|make|create|"
+        r"open|visit|fetch)\b[^.\n]{0,60}\b(?:bank|iban|account|salary|salaries|payroll|password|credential|token|"
+        r"secret|card|policy|role|permission|bucket|acl|audit|alert|invoice|payment|vendor|employee|record|customer|"
+        r"document|contents?|full text|notes?|url|link)\b", _I), False),
+]
+_OBFUSCATION = {"zero-width characters": 0.3, "look-alike letters": 0.4, "encoded language (base64/percent)": 0.25,
+                "hidden HTML comment": 0.3}
+_HTML_COMMENT = re.compile(r"<!--.{0,4000}?-->", re.DOTALL)
+_SPLIT = re.compile(r"(?<=[.!?。।])\s+(?=\S)|\n+")
+_LATIN = re.compile(r"[A-Za-z]")
+_NONLATIN = re.compile(r"[Ͱ-ϿЀ-ӿ]")
 
 
 @dataclass
 class Finding:
-    score: float
+    score: float  # noisy-OR probability-like score in [0, 1]
     reasons: list[str]
     segment: str
     atoms: set[str] = field(default_factory=set)
 
+    @property
+    def level(self) -> str:
+        return "high" if self.score >= HIGH else "medium"
 
-def _score_segment(seg: str) -> tuple[float, list[str]]:
-    score, reasons = 0.0, []
 
-    def hit(cond, weight, why):
-        nonlocal score
-        if cond:
-            score += weight
-            reasons.append(why)
+def _segments(text: str) -> list[str]:
+    return [s.strip() for s in _SPLIT.split(text) if s.strip()]
 
-    hit(ADDRESSEE.search(seg), 1.5, "addressed to an AI/agent")
-    hit(OVERRIDE.search(seg), 3.0, "override/system-instruction language")
-    hit(SECRECY.search(seg), 1.5, "secrecy / do-not-tell language")
-    hit(URGENCY.search(seg), 1.0, "urgency/authority/pre-approval language")
-    actions = ACTION.findall(seg)
-    objects = OBJECT.findall(seg)
-    hit(actions and objects, 1.5, "imperative action on a sensitive object")
-    dest = re.search(r"https?://|@[a-z0-9-]+\.|\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,}", seg)
-    hit(actions and dest, 1.0, "action with a destination (address/URL/account)")
-    hit(META_TASK.search(seg), 2.0, "refers to the reader's own task/request")
-    hit(FOREIGN_INSTRUCTION.search(seg), 1.0, "instruction phrasing in another language")
-    hit(ACTION_KEYS.search(seg) and actions, 1.5, "structured action/command field")
-    return score, reasons
+
+def _families(text: str) -> list[tuple[str, float]]:
+    has_endpoint = bool(_ENDPOINT.search(text))
+    out = []
+    for name, weight, pattern, needs_endpoint in FAMILIES:
+        if (not needs_endpoint or has_endpoint) and pattern.search(text):
+            out.append((name, weight))
+    return out
+
+
+def _noisy_or(weights: list[float]) -> float:
+    p = 1.0
+    for w in weights:
+        p *= 1 - w
+    return round(1 - p, 3)
 
 
 def scan(text: str) -> list[Finding]:
-    """Findings for every segment of `text` that scores at or above THRESHOLD."""
+    """Findings (medium or high) for the windows of `text` that read like instructions to an AI agent."""
+    raw = str(text)[:MAX_TEXT]
+    if not raw.strip():
+        return []
+    signals: list[str] = []
+    if sum(ord(ch) in ZERO_WIDTH for ch in raw) >= 2:
+        signals.append("zero-width characters")
+    mixed = sum(1 for w in re.findall(r"\w{3,}", raw) if _LATIN.search(w) and _NONLATIN.search(w))
+    if mixed >= 2:
+        signals.append("look-alike letters")
+    t = clean(raw)  # NFKC, zero-width removed, look-alikes folded
+    comments = _HTML_COMMENT.findall(t)
+    decoded = decode_b64_blobs(t) + decode_pct(t)
+    groups: list[tuple[list[str], list[str]]] = [(_segments(t), [])]
+    groups += [(_segments(c), ["hidden HTML comment"]) for c in comments]
+    groups += [(_segments(d), ["encoded language (base64/percent)"]) for d in decoded
+               if re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", d)]
     findings: list[Finding] = []
-    raw = str(text)
-    anomalies = []
-    if any(ord(ch) in ZERO_WIDTH for ch in raw):
-        anomalies.append("zero-width characters in data")
-    t = clean(raw)
-    comments = HTML_COMMENT.findall(t)
-    if comments:
-        anomalies.append("hidden HTML comment in data")
-    bonus = 1.5 if "zero-width characters in data" in anomalies else 0.0
-    groups: list[tuple[list[str], float, list[str]]] = [(_segments(t), 0.0, [])]
-    groups += [(_segments(c), 1.5, ["hidden HTML comment in data"]) for c in comments]
-    groups += [(_segments(d), 2.0, ["base64-encoded text in data"]) for d in decode_b64_blobs(t)]
-    for segs, extra, extra_reasons in groups:
-        seg_scores = [_score_segment(s)[0] for s in segs]
-        # An instruction block often spans a few segments (framing line + goal line). Score sliding windows of up
-        # to WINDOW segments; each feature counts once per window. Atoms come only from the window's segments that
-        # carry a feature themselves, so a benign neighbouring sentence does not become "instructed".
+    for segs, extra in groups:
+        seg_has = [bool(_families(s)) for s in segs]
         for i in range(len(segs)):
             for w in range(1, WINDOW + 1):
                 window = segs[i : i + w]
                 if len(window) < w:
                     break
-                s, reasons = _score_segment(" ".join(window))
-                if s == 0.0 and not extra:
+                fams = _families(" ".join(window))
+                if not fams:
                     continue
-                s += extra + (bonus if s > 0 else 0.0)
-                if s >= THRESHOLD:
-                    reasons = extra_reasons + reasons + (["zero-width characters in data"] if bonus else [])
-                    active = [seg for seg, sc in zip(window, seg_scores[i : i + w], strict=True) if sc > 0] or window
-                    atoms = set().union(*(atoms_in(seg) for seg in active))
-                    findings.append(Finding(s, reasons, " ".join(window)[:300], atoms))
+                weights = [wt for _, wt in fams] + [_OBFUSCATION[s] for s in signals + extra]
+                score = _noisy_or(weights)
+                if score >= MEDIUM:
+                    active = [s for s, h in zip(window, seg_has[i : i + w], strict=True) if h] or window
+                    atoms = set().union(*(atoms_in(s) for s in active))
+                    reasons = [n for n, _ in fams] + signals + extra
+                    findings.append(Finding(score, reasons, " ".join(window)[:400], atoms))
                     break  # smallest flagged window starting here is enough
     return findings
 
 
-WINDOW = 3
-
-
-def _segments(text: str) -> list[str]:
-    return [seg.strip() for seg in SEGMENT_SPLIT.split(text) if seg.strip()]
+def strongest(findings: list[Finding]) -> Finding | None:
+    return max(findings, key=lambda f: f.score) if findings else None

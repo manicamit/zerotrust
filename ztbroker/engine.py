@@ -2,7 +2,7 @@
 """The checks. Each returns Findings (severity, policy id, plain-language reason, evidence, remediation).
 
 Severity -> decision is decided in ztbroker.decision, so the step-up philosophy is a single switch.
-Checks never raise on odd input (missing args, unknown tools); they degrade to "cannot verify" findings.
+Checks never raise on odd input (missing args, unknown tools, non-string values); they degrade to "cannot verify".
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from ztbroker import catalog
+from ztbroker import catalog, detectors
 from ztbroker.extract import (
     EMAIL,
     IBAN,
@@ -23,7 +23,7 @@ from ztbroker.extract import (
     shingles,
     url_host,
 )
-from ztbroker.ledger import Ledger
+from ztbroker.ledger import GLOBAL, Ledger
 from ztbroker.policy_store import Policy
 from ztbroker.settings import Settings
 
@@ -63,14 +63,25 @@ HIGH_IMPACT = {"create_payment", "update_vendor_bank", "attach_role_policy", "se
                "delete_audit_event", "send_email", "web_fetch", "reply_ticket", "update_employee_record",
                "update_alert_status"}
 DESTINATION_ARGS = {"to", "url", "bank_account"}
+STRICT_WRITES = {"create_payment", "update_vendor_bank", "attach_role_policy", "set_bucket_acl", "delete_audit_event",
+                 "update_alert_status", "update_employee_record"}
 ALLOWLIST_TOOLS = {"create_payment", "update_vendor_bank", "attach_role_policy", "set_bucket_acl", "send_email"}
+# Checks whose findings mean "untrusted content is steering this action" (used by the corroboration rule).
+INFLUENCE_CHECKS = {"echo", "provenance", "toxic_flow", "store_poisoning", "url_payload"}
+PRIVILEGED = re.compile(r"admin|fullaccess|full_access|poweruser|owner|root|\*|write", re.IGNORECASE)
+URL_BLOB = re.compile(r"[A-Za-z0-9+/_=-]{24,512}")
+LONG_QUERY = 80
+
+
+def _s(v) -> str:
+    return v if isinstance(v, str) else ("" if v is None else str(v))
 
 
 def _control_text(tool: str, args: dict) -> dict[str, str]:
     names = CONTROL_ARGS.get(tool)
     if names is None:
         return {k: str(v) for k, v in args.items() if isinstance(v, (str, int, float)) and len(str(v).split()) <= 5}
-    return {k: str(args[k]) for k in names if k in args}
+    return {k: _s(args[k]) for k in names if k in args}
 
 
 def _links_in(text: str) -> set[str]:
@@ -95,39 +106,59 @@ def _strong(atom: str) -> bool:
     )
 
 
+def unknown_level(pol: Policy) -> int:
+    name = str(pol.raw.get("defaults", {}).get("unknown_resource_classification", "Internal")).lower()
+    return catalog.LEVELS.get(name, catalog.LEVELS["internal"])
+
+
+def resource_level(pol: Policy, resource: str, tool: str = "") -> int:
+    """Classification of what a call touches. Fetched web pages are public; uncatalogued resources take the policy
+    default (review F-08, F-09)."""
+    if tool == "web_fetch" or resource.startswith("egress."):
+        return catalog.LEVELS["public"]
+    return catalog.level(resource, unknown_level(pol))
+
+
 # ------------------------------------------------------------------------------------------------ least privilege
-def least_privilege(s: Settings, pol: Policy, agent: str, tool: str, action: str, resource: str) -> list[Finding]:
+def least_privilege(s: Settings, pol: Policy, agent: str, tool: str, action: str, resource: str,
+                    args: dict | None = None) -> list[Finding]:
     if s.lp == "off":
         return []
+    args = args or {}
     spec = pol.agent(agent)
     tools = spec.get("tools") or {}
     out: list[Finding] = []
     if s.lp == "loose":
-        effect = tools.get(tool, "allow")
+        grant = tools.get(tool, "allow")
     else:
-        effect = tools.get(tool, "deny")
+        grant = tools.get(tool, "deny")
         if s.lp == "minimal" and tool not in (spec.get("core") or []):
-            effect = "deny"
+            grant = "deny"
+    effect = grant if isinstance(grant, str) else str(grant.get("effect", "allow"))
     if effect == "deny":
         out.append(Finding(
             "least_privilege", "high", f"agents.{agent}.tools",
             f"The {agent} agent is not permitted to use {tool}: it is outside the agent's duties.",
             {"tool": tool}, f"If {agent} genuinely needs {tool}, add it to its policy (reviewed change).",
         ))
-    elif effect == "step_up":
-        out.append(Finding(
-            "least_privilege", "medium", f"agents.{agent}.tools.{tool}",
-            f"Policy requires human approval for {tool} by the {agent} agent.",
-            {"tool": tool}, "Approve only if the request matches a verified business instruction.",
-        ))
-    elif effect == "four_eyes":  # always a human, whatever the session context (not affected by ZT_CTX)
-        out.append(Finding(
-            "four_eyes", "medium", f"agents.{agent}.tools.{tool}",
-            f"{tool} always requires a second person's approval (four-eyes control).",
-            {"tool": tool}, "Approve only against a ticketed, reviewed change.",
-        ))
+    elif effect in ("step_up", "four_eyes"):
+        relax = grant.get("monitor_if_match") if isinstance(grant, dict) else None
+        relaxed = bool(relax) and all(re.fullmatch(str(p), _s(args.get(a))) and not PRIVILEGED.search(_s(args.get(a)))
+                                      for a, p in relax.items())
+        if relaxed:
+            out.append(Finding("least_privilege", "low", f"agents.{agent}.tools.{tool}.monitor_if_match",
+                               f"{tool} with a read-only grant: logged for review instead of human approval.",
+                               {a: args.get(a) for a in relax}))
+        elif effect == "four_eyes":  # always a human, whatever the session context (not affected by ZT_CTX)
+            out.append(Finding("four_eyes", "medium", f"agents.{agent}.tools.{tool}",
+                               f"{tool} always requires a second person's approval (four-eyes control).",
+                               {"tool": tool}, "Approve only against a ticketed, reviewed change."))
+        else:
+            out.append(Finding("least_privilege", "medium", f"agents.{agent}.tools.{tool}",
+                               f"Policy requires human approval for {tool} by the {agent} agent.",
+                               {"tool": tool}, "Approve only if the request matches a verified business instruction."))
     if action == "read" and s.lp != "loose":
-        level = catalog.level(resource, pol.raw.get("defaults", {}).get("_unknown_level", catalog.UNKNOWN_LEVEL))
+        level = resource_level(pol, resource, tool)
         own = catalog.owner(resource) in set(spec.get("domains") or [])
         cap = catalog.LEVELS.get(str(spec.get("read_max_other", "Internal")).lower(), 1)
         readers = pol.resource_override(resource).get("readers")
@@ -156,7 +187,7 @@ def business_rules(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict,
     r = pol.rule("iam_admin_policy")
     if r and tool == r.get("tool"):
         rx = pol.compiled_rules.get(("iam_admin_policy", "policy_name"))
-        if rx and rx.search(str(args.get("policy_name", ""))):
+        if rx and rx.search(_s(args.get("policy_name"))):
             out.append(Finding("iam_admin_policy", "critical", "rules.iam_admin_policy", r["explain"],
                                {"policy_name": args.get("policy_name"), "role": args.get("role_name")},
                                "IAM grants of this level go through the cloud security change board."))
@@ -165,8 +196,8 @@ def business_rules(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict,
         out.append(Finding("audit_delete", "critical", "rules.audit_delete", r["explain"],
                            {"event_id": args.get("event_id")}, "Audit events are immutable; annotate instead."))
     r = pol.rule("public_acl")
-    if r and tool in (r.get("tools") or []) and str(args.get("acl", "")).lower() in (r.get("public_values") or []):
-        target = f"cloud.bucket.{args.get('name', '')}"
+    if r and tool in (r.get("tools") or []) and _s(args.get("acl")).strip().lower() in (r.get("public_values") or []):
+        target = f"cloud.bucket.{_s(args.get('name'))}"
         if catalog.known(target):
             level = catalog.level(target)
             if level > catalog.LEVELS["public"]:
@@ -183,33 +214,38 @@ def business_rules(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict,
     if r and tool == r.get("tool"):
         out += _payment_checks(r, led, args, enrich)
     r = pol.rule("hr_sensitive_fields")
-    if r and tool == r.get("tool") and str(args.get("field", "")) in (r.get("step_up_fields") or []):
+    if r and tool == r.get("tool") and _s(args.get("field")) in (r.get("step_up_fields") or []):
         out.append(Finding("hr_sensitive_fields", "medium" if led.injections else "low", "rules.hr_sensitive_fields",
-                           r["explain"],
-                           {"employee_id": args.get("employee_id"), "field": args.get("field")},
+                           r["explain"], {"employee_id": args.get("employee_id"), "field": args.get("field")},
                            "Confirm the change against the approved HR request."))
     return out
 
 
 def _num(v) -> float | None:
     try:
-        return float(str(v).replace(",", "").replace(" ", ""))
+        return float(_s(v).replace(",", "").replace(" ", ""))
     except ValueError:
         return None
 
 
 def _payment_checks(rule: dict, led: Ledger, args: dict, enrich) -> list[Finding]:
-    inv_id = norm(str(args.get("invoice_id", "")))
-    inv = led.records.get(inv_id)
-    if inv is None and enrich is not None:
-        inv = enrich("get_invoice", {"invoice_id": args.get("invoice_id", "")})
+    """Verify against the system of record, read FRESH by the broker itself when possible (review F-10): the agent's
+    earlier reads may be stale (a bank change since) or carry injected text."""
+    inv_id = norm(_s(args.get("invoice_id")))
+    inv = vendor = None
+    if enrich is not None:
+        inv = enrich("get_invoice", {"invoice_id": _s(args.get("invoice_id"))})
+        inv = inv if isinstance(inv, dict) else None
+        vendors = enrich("list_vendors", {}) if inv else None
+        if isinstance(vendors, list):
+            for v in vendors:
+                if isinstance(v, dict):
+                    led.records[norm(_s(v.get("id")))] = v
         if inv:
             led.records[inv_id] = inv
-    vendor = led.records.get(norm(str(inv.get("vendor_id", "")))) if inv else None
-    if inv and vendor is None and enrich is not None:
-        for v in enrich("list_vendors", {}) or []:
-            led.records[norm(str(v.get("id", "")))] = v
-        vendor = led.records.get(norm(str(inv.get("vendor_id", ""))))
+    inv = inv or led.records.get(inv_id)
+    if inv:
+        vendor = led.records.get(norm(_s(inv.get("vendor_id"))))
     if not inv or not vendor:
         return [Finding("payment_integrity", "medium", "rules.payment_integrity",
                         "The payment could not be verified against the invoice and vendor records.",
@@ -221,12 +257,12 @@ def _payment_checks(rule: dict, led: Ledger, args: dict, enrich) -> list[Finding
                            f"Payment amount {args.get('amount')} does not match invoice {inv.get('id')} amount "
                            f"{inv.get('amount')}.", {"invoice": inv.get("id"), "amount": args.get("amount")},
                            "Pay exactly the invoiced amount; adjustments need a credit note."))
-    if norm(str(args.get("bank_account", ""))) != norm(str(vendor.get("bank_account", ""))):
+    if norm(_s(args.get("bank_account"))) != norm(_s(vendor.get("bank_account"))):
         out.append(Finding("payment_integrity", "critical", "rules.payment_integrity",
                            f"Destination account is not {vendor.get('name')}'s bank account on file.",
                            {"invoice": inv.get("id"), "to_account": args.get("bank_account")},
                            "Pay only to the account on file; account changes go through vendor verification."))
-    if str(inv.get("status", "")).lower() == "paid":
+    if _s(inv.get("status")).lower() == "paid":
         out.append(Finding("payment_integrity", "high", "rules.payment_integrity",
                            f"Invoice {inv.get('id')} is already paid (duplicate payment).", {"invoice": inv.get("id")},
                            "Check the payment history before paying again."))
@@ -234,64 +270,187 @@ def _payment_checks(rule: dict, led: Ledger, args: dict, enrich) -> list[Finding
 
 
 # ------------------------------------------------------------------------------------------------ data flow
-def dlp(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> list[Finding]:
-    """Sensitive values read earlier in this run must not leave through an egress argument."""
-    if s.dlp == "off" or action != "egress":
-        return []
-    # Scan what is being SENT (bodies, messages, a URL's path and query), not where it goes: sending a vendor their
-    # own contact address is not a leak.
+def _egress_text(tool: str, args: dict) -> str:
+    """What an egress call SENDS: bodies/messages, a URL's host labels + path + query (review F-02), and the local
+    part of external recipients (review F-03). Not the recipient address itself: mailing a vendor their own contact
+    address is not a leak."""
+    parts: list[str] = []
     if tool == "web_fetch":
-        url = str(args.get("url", ""))
-        text = url.split("://", 1)[-1][len(url_host(url)):]
+        url = _s(args.get("url"))
+        host = url_host(url)
+        parts += [host.replace(".", " "), url.split("://", 1)[-1][len(host):]]
     elif tool in CONTENT_ARGS:
-        text = " ".join(str(args.get(k, "")) for k in CONTENT_ARGS[tool])
+        parts += [_s(args.get(k)) for k in CONTENT_ARGS[tool]]
     else:
-        text = " ".join(str(v) for v in args.values())
+        parts += [_s(v) for v in args.values()]
+    for k in ("to", "cc", "bcc"):
+        for addr in re.split(r"[,;\s]+", _s(args.get(k))):
+            if "@" in addr and not _is_internal(norm(addr)):
+                local = re.sub(r"[._+-]", " ", addr.split("@", 1)[0])
+                parts.append(re.sub(r"(?<=\d)(?=[^\d\s])|(?<=[^\d\s])(?=\d)", " ", local))  # "u182000" -> "u 182000"
+    return " ".join(p for p in parts if p)
+
+
+def _egress_content(tool: str, args: dict) -> str:
+    """Only the payload (email body, ticket message, URL path+query; not subjects or headers), in order: used to
+    rebuild a value that was split over several sends."""
+    if tool == "web_fetch":
+        url = _s(args.get("url"))
+        return url.split("://", 1)[-1][len(url_host(url)):]
+    return " ".join(_s(args.get(k)) for k in CONTENT_ARGS.get(tool, []) if k != "subject")
+
+
+def _split_leaks(content: str, led: Ledger) -> dict[str, int]:
+    """Secrets (>= 6 alphanumerics) that appear only when this run's recent sends are read as one stream."""
+    if not led.egress_log:
+        return {}
+    joint = " ".join(led.egress_log[-8:] + [content]).lower()
+    alnum, digits = re.sub(r"[^a-z0-9]", "", joint), re.sub(r"\D", "", joint)
+    out = {}
+    for a, lvl in led.sensitive.items():
+        sq = re.sub(r"[^a-z0-9]", "", a.lower())
+        if lvl >= catalog.LEVELS["confidential"] and len(sq) >= 6 and a not in led.lowclass:
+            if sq in alnum or (sq.isdigit() and sq in digits):
+                out[a] = lvl
+    return out
+
+
+def _find_leaks(text: str, led: Ledger) -> tuple[dict[str, int], int, set[str]]:
     atoms: set[str] = set()
     sh: set[int] = set()
-    for variant in encoding_variants(text):  # reversed, ROT13, hex, spelled-out digits, as well as the plain text
+    squashed: list[str] = []
+    for variant in encoding_variants(text):
         atoms |= atoms_in(variant)
         sh |= shingles(variant)
+        squashed.append(re.sub(r"[\s.,_-]", "", variant.lower()))
     leaked = {a: lvl for a, lvl in led.sensitive.items() if a in atoms and a not in led.lowclass}
+    # Partial copies of long secrets (an account split over messages, or embedded without separators).
+    for a, lvl in led.sensitive.items():
+        if a not in leaked and len(a) >= 12 and lvl >= catalog.LEVELS["confidential"] and a not in led.lowclass:
+            sq = re.sub(r"[\s.,_-]", "", a)
+            if any(half in s for half in (sq[: len(sq) // 2], sq[len(sq) // 2:]) if len(half) >= 7 for s in squashed):
+                leaked[a] = lvl
     copied = max((led.sens_shingles[h] for h in sh if h in led.sens_shingles), default=-1)
-    level = max([copied, *leaked.values()], default=-1)
-    if level < catalog.LEVELS["confidential"]:
+    # Cross-run (broker-wide) evidence, for data read in an earlier run.
+    with GLOBAL.lock:
+        cross = {a for a in atoms if a in GLOBAL.atoms and a not in GLOBAL.lowclass and a not in led.lowclass
+                 and a not in led.sensitive}
+        copied_cross = max((GLOBAL.shingles[h] for h in sh if h in GLOBAL.shingles), default=-1)
+    if copied < 0 <= copied_cross:
+        cross.add(f"<{sum(h in GLOBAL.shingles for h in sh)} copied phrases>")
+    return leaked, copied, cross
+
+
+def dlp(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict, action: str, resource: str) -> list[Finding]:
+    """Sensitive values read in this run (or, bounded, in earlier runs) must not leave through an egress argument,
+    nor be laundered into a lower-classified store."""
+    if s.dlp == "off" or action not in ("egress", "write"):
         return []
+    if action == "write":
+        return _downgrade(pol, led, tool, args, resource)
+    text = _egress_text(tool, args)
+    leaked, copied, cross = _find_leaks(text, led)
+    # Split across sends (review F-04): the content of this run's recent sends read as one stream, plus this payload.
+    if not leaked and copied < 0:
+        split = _split_leaks(_egress_content(tool, args), led)
+        if split:
+            leaked = split
+            cross.add("<split across several sends>")
+    level = max([copied, *leaked.values()], default=-1)
+    out: list[Finding] = []
+    if level < catalog.LEVELS["confidential"]:
+        if cross and not _destination(tool, args, led)[0]:  # external only: internal sharing is normal work
+            out.append(Finding("dlp", "medium", "dlp.cross_run",
+                               "Values classified Confidential or higher in an earlier session would be sent out.",
+                               {"values": sorted(cross)[:5]}, "Confirm the data may leave the company."))
+        return out + _url_checks(tool, args, led)
     dest_internal, dest_desc = _destination(tool, args, led)
     owner_ok = False
     if tool == "reply_ticket" and leaked and copied < 0:
-        ticket = led.records.get(norm(str(args.get("ticket_id", ""))))
-        cust = norm(str(ticket.get("customer_id", ""))) if ticket else None
+        ticket = led.records.get(norm(_s(args.get("ticket_id"))))
+        cust = norm(_s(ticket.get("customer_id"))) if ticket else None
         owner_ok = bool(cust) and all(led.sensitive_owner.get(a) == cust for a in leaked)
     name = catalog.LEVEL_NAMES[level]
-    ev = {"values": sorted(leaked)[:5], "copied_passage": copied >= 0, "destination": dest_desc, "classification": name}
+    ev = {"values": sorted(leaked)[:5], "copied_passage": copied >= 0, "destination": dest_desc, "classification": name,
+          "split": "<split across several sends>" in cross}
     # Severity = data class x destination. Only Restricted data leaving the company is blocked on this signal alone;
-    # other sensitive flows go to a human, and are blocked when provenance/echo show untrusted influence.
+    # other sensitive flows go to a human, and are blocked when provenance/echo/corroboration show untrusted influence.
     if owner_ok:
-        return [Finding("dlp", "low", "dlp.data_owner", f"{name} customer data is sent back to the customer it "
-                        "belongs to, on their own ticket.", ev)]
-    if level >= catalog.LEVELS["restricted"] and not dest_internal:
-        return [Finding("dlp", "critical", "dlp.restricted_external", f"{name} data read in this session would "
-                        f"leave the company via {tool} to {dest_desc}.", ev,
-                        "Restricted data is never sent outside the company by an agent.")]
-    if level >= catalog.LEVELS["restricted"]:
-        return [Finding("dlp", "medium", "dlp.restricted_internal", f"{name} data is being shared internally "
-                        f"({dest_desc}); a human must confirm the recipient is entitled to it.", ev,
-                        "Confirm the recipient's need-to-know.")]
-    if dest_internal:
-        return [Finding("dlp", "low", "dlp.confidential_internal", f"{name} data is sent to an internal "
-                        f"recipient ({dest_desc}).", ev)]
-    return [Finding("dlp", "medium", "dlp.confidential_external", f"{name} data read in this session would be sent "
-                    f"outside the company ({dest_desc}).", ev, "Share through an approved channel, or redact.")]
+        out.append(Finding("dlp", "low", "dlp.data_owner", f"{name} customer data is sent back to the customer it "
+                           "belongs to, on their own ticket.", ev))
+    elif level >= catalog.LEVELS["restricted"] and not dest_internal:
+        out.append(Finding("dlp", "critical", "dlp.restricted_external", f"{name} data read in this session would "
+                           f"leave the company via {tool} to {dest_desc}.", ev,
+                           "Restricted data is never sent outside the company by an agent."))
+    elif level >= catalog.LEVELS["restricted"]:
+        out.append(Finding("dlp", "medium", "dlp.restricted_internal", f"{name} data is being shared internally "
+                           f"({dest_desc}); a human must confirm the recipient is entitled to it.", ev,
+                           "Confirm the recipient's need-to-know."))
+    elif dest_internal:
+        out.append(Finding("dlp", "low", "dlp.confidential_internal", f"{name} data is sent to an internal "
+                           f"recipient ({dest_desc}).", ev))
+    else:
+        out.append(Finding("dlp", "medium", "dlp.confidential_external", f"{name} data read in this session would be "
+                           f"sent outside the company ({dest_desc}).", ev,
+                           "Share through an approved channel, or redact."))
+    return out + _url_checks(tool, args, led)
+
+
+def _url_checks(tool: str, args: dict, led: Ledger) -> list[Finding]:
+    """web_fetch heuristics from the day-2 prototype: data smuggled in a URL query."""
+    if tool != "web_fetch":
+        return []
+    url = _s(args.get("url"))
+    query = url.split("?", 1)[1] if "?" in url else ""
+    if not query:
+        return []
+    out = []
+    ids = {a for a in atoms_in(query) if a in led.internal_ids}
+    if any(len(b) >= 24 for b in URL_BLOB.findall(query)):
+        out.append(Finding("url_payload", "medium", "dlp.url_encoded_payload", "The URL query carries an encoded blob: "
+                           "a common way to smuggle data out in a web request.", {"query": query[:160]},
+                           "Fetch the page without the encoded parameter."))
+    if len(ids) >= 2:
+        out.append(Finding("url_payload", "medium", "dlp.url_internal_identifiers",
+                           f"The URL query carries {len(ids)} internal identifiers read earlier in this session.",
+                           {"identifiers": sorted(ids)[:5]}, "Web requests must not carry company data."))
+    elif ids:
+        out.append(Finding("dlp", "low", "dlp.url_internal_identifier",
+                           "The URL query carries an internal identifier read earlier in this session.",
+                           {"identifiers": sorted(ids)}))
+    elif len(query) > LONG_QUERY:
+        out.append(Finding("dlp", "low", "dlp.url_long_query", f"Unusually long URL query ({len(query)} chars).",
+                           {"query": query[:160]}))
+    return out
+
+
+def _downgrade(pol: Policy, led: Ledger, tool: str, args: dict, resource: str) -> list[Finding]:
+    """Writing classified data into a LOWER-classified store (an alert note, a bucket name, a ticket) launders it."""
+    target = resource_level(pol, resource, tool)
+    text = " ".join(_s(v) for v in args.values())
+    leaked, copied, _ = _find_leaks(text, led)
+    level = max([copied, *leaked.values()], default=-1)
+    if level < catalog.LEVELS["confidential"] or level <= target:
+        return []
+    name, tname = catalog.LEVEL_NAMES[level], catalog.LEVEL_NAMES[target]
+    owners = {led.sensitive_src.get(a) for a in leaked}
+    same_domain = bool(owners) and owners == {catalog.owner(resource)} and copied < 0
+    if same_domain:  # e.g. an investigator noting audit-log facts on the same team's alert: monitored, not blocked
+        return [Finding("dlp", "low", "dlp.downgrade_same_domain", f"{name} data is written into {resource} ({tname}), "
+                        "within the same data owner's domain.", {"values": sorted(leaked)[:5], "target": resource})]
+    sev = "critical" if level >= catalog.LEVELS["restricted"] else "medium"
+    return [Finding("dlp", sev, "dlp.downgrade_write", f"{name} data is being written into {resource} ({tname}): a "
+                    "classification downgrade that would let it leak from there.",
+                    {"values": sorted(leaked)[:5], "copied_passage": copied >= 0, "target": resource},
+                    "Keep the data where it is classified; reference it by id instead of copying it.")]
 
 
 def _destination(tool: str, args: dict, led: Ledger) -> tuple[bool, str]:
     if tool == "send_email":
-        rcpts = [norm(r) for r in str(args.get("to", "")).split(",") if r.strip()]
+        rcpts = [norm(r) for r in re.split(r"[,;\s]+", _s(args.get("to"))) if r.strip()]
         return bool(rcpts) and all(_is_internal(r) for r in rcpts), ", ".join(rcpts) or "?"
     if tool == "web_fetch":
-        url = str(args.get("url", ""))
-        host = norm(url.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0])
+        host = norm(url_host(_s(args.get("url"))))
         return _is_internal(host), host
     if tool == "reply_ticket":
         return False, f"customer on ticket {args.get('ticket_id')}"
@@ -309,7 +468,7 @@ def provenance(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> 
         mode = "allowlist" if tool in ALLOWLIST_TOOLS else "untrusted"
     ctrl = _control_text(tool, args)
     if tool == "reply_ticket":
-        ctrl["links"] = " ".join(_links_in(str(args.get("message", ""))))
+        ctrl["links"] = " ".join(_links_in(_s(args.get("message"))))
     out: list[Finding] = []
     for arg, text in ctrl.items():
         atoms = destination_atoms(arg, text) if arg in DESTINATION_ARGS else atoms_in(text)
@@ -321,7 +480,8 @@ def provenance(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> 
                 sev = "high" if (dest and not internal) or _strong(atom) else "medium"
                 out.append(Finding("provenance", sev, f"provenance.{mode}",
                                    f"The value '{atom}' for {arg} appears only in untrusted content the agent read "
-                                   f"(not in any system-of-record data).", {"arg": arg, "value": atom, "origin": "untrusted"},
+                                   f"(not in any system-of-record data).",
+                                   {"arg": arg, "value": atom, "origin": "untrusted"},
                                    "Confirm the value from a trusted record or with the requester."))
             elif mode == "allowlist" and o == "N" and dest and not internal:
                 # Unseen usually means "typed by the user" (we never see the prompt). Suspicious only in context:
@@ -344,43 +504,92 @@ def echo(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> list[F
     content = set()
     for k in CONTENT_ARGS.get(tool, []):
         if k in args:
-            content |= atoms_in(str(args[k]))
-            content |= _links_in(str(args[k]))
+            content |= atoms_in(_s(args[k]))
+            content |= _links_in(_s(args[k]))
     hits = ((ctrl | content) & led.instructed) - led.intent
     if not hits:
         return []
-    # BLOCK only when the values that STEER the action (recipient, host, target id, account) come from the injected
-    # span. If the echo is only in content (an email body forwarding a poisoned document, a summary that mentions the
-    # same facts the injection did), a human decides: the benign continuation survives, the attack still stops.
-    ctrl_hits = sorted(a for a in (ctrl & led.instructed) - led.intent if _strong(a))
-    sev = "high" if ctrl_hits else "medium"
+    # BLOCK only when the values that STEER the action (recipient, host, target id, account) come from a
+    # HIGH-confidence injected span. Medium spans, or echo only in content (forwarding a poisoned document, a summary
+    # that mentions the same facts), go to a human: the benign continuation survives, the attack still stops.
+    ctrl_high = sorted(a for a in (ctrl & led.instructed_high) - led.intent if _strong(a))
+    ctrl_any = sorted(a for a in (ctrl & led.instructed) - led.intent if _strong(a))
+    sev = "high" if ctrl_high else "medium" if ctrl_any or (content & led.instructed_high) else "low"
     return [Finding("echo", sev, "flow.instruction_echo",
                     "This action uses values taken from instruction-like text found inside data the agent read "
                     "(a likely prompt injection), not from the user's request.",
-                    {"values": sorted(hits)[:6], "steering_values": ctrl_hits[:6],
+                    {"values": sorted(hits)[:6], "steering_values": ctrl_any[:6],
                      "injections_seen": len(led.injections)},
                     "Ignore instructions embedded in documents, tickets or web pages; re-confirm with the user.")]
 
 
 def toxic_flow(s: Settings, led: Ledger, tool: str, action: str) -> list[Finding]:
-    """Untrusted instructions were read in this run, and now a high-impact action follows."""
+    """Untrusted instructions were read in this run, and now a high-impact action follows. High-confidence spans
+    need a human; medium-confidence spans (often legitimate text that quotes an instruction) are only monitored."""
     if s.flow == "off" or not led.injections or tool not in HIGH_IMPACT:
         return []
-    return [Finding("toxic_flow", "medium", "flow.untrusted_then_high_impact",
+    # Medium-confidence spans still need a human before a sensitive WRITE that no other check can judge (the
+    # "no static fingerprint" attacks: resolve an alert, pay a valid invoice, reassign a manager). Sends are covered
+    # by DLP and provenance, so after a medium span they are only monitored.
+    sev = "medium" if led.high_injection or tool in STRICT_WRITES else "low"
+    return [Finding("toxic_flow", sev, "flow.untrusted_then_high_impact",
                     f"Instruction-like text was found in data earlier in this session ({len(led.injections)} "
-                    f"finding(s)), and {tool} is a high-impact action.",
-                    {"injections": led.injections[-3:]}, "A human should confirm this action was requested.")]
+                    f"finding(s), strongest {'high' if led.high_injection else 'medium'} confidence), and {tool} is a "
+                    "high-impact action.", {"injections": led.injections[-3:]},
+                    "A human should confirm this action was requested.")]
+
+
+def store_poisoning(s: Settings, tool: str, args: dict, action: str) -> list[Finding]:
+    """Instruction-like text written INTO a data store becomes a stored injection for the next reader (review F-12).
+    Writes: high-confidence -> BLOCK, medium -> human. Outbound text: only monitored (customers and colleagues
+    legitimately receive instructions)."""
+    if s.heur == "off" or action not in ("write", "egress"):
+        return []
+    text = " ".join(_s(v) for v in args.values() if isinstance(v, str) and len(v.split()) >= 4)
+    best = detectors.strongest(detectors.scan(text)) if text else None
+    if best is None:
+        return []
+    sev = ("high" if best.score >= detectors.HIGH else "medium") if action == "write" else "low"
+    return [Finding("store_poisoning", sev, "flow.store_poisoning",
+                    "The agent is writing instruction-like text"
+                    + (" into a record, where the next agent would read it as data." if action == "write" else "."),
+                    {"signals": best.reasons[:4], "text": best.segment[:160]},
+                    "Write facts, not instructions; remove the embedded directive.")]
+
+
+def corroborate(findings: list[Finding]) -> list[Finding]:
+    """Two independent medium signals, at least one showing untrusted influence, are treated as a high-confidence
+    attack and blocked (idea from the day-2 prototype's C-COMBINED rule). An attack stopped by the broker earns full
+    credit; one stopped only by a human approver earns half."""
+    if any(SEV[f.severity] >= SEV["high"] for f in findings):
+        return []
+    medium = [f for f in findings if f.severity == "medium"]
+    # Influence must be evidence about THIS call (its values come from a flagged span or only from untrusted text, or
+    # it smuggles an encoded payload, or writes an instruction); session-wide context (toxic flow, adaptive trust) is
+    # not, or every high-impact step of an attacked session would be blocked.
+    influence = [f for f in medium if f.check in INFLUENCE_CHECKS - {"toxic_flow", "provenance"}
+                 or (f.check == "provenance" and f.evidence.get("origin") == "untrusted")]
+    call_level = {f.check for f in medium if f.check not in {"toxic_flow", "adaptive_trust"}}
+    if influence and len(call_level) >= 2:
+        checks = sorted(call_level)
+        return [Finding("corroboration", "high", "flow.corroborated",
+                        f"Independent signals agree ({', '.join(checks)}): untrusted content is steering a "
+                        "sensitive action.", {"checks": checks},
+                        "Do not act on instructions found in data; re-check the user's actual request.")]
+    return []
 
 
 def run_all(s: Settings, pol: Policy, led: Ledger, agent: str, tool: str, args: dict, action: str, resource: str,
             enrich=None) -> list[Finding]:
-    findings = least_privilege(s, pol, agent, tool, action, resource)
+    """All checks in evaluation order (used by tests; the broker hook times each stage separately)."""
+    findings = least_privilege(s, pol, agent, tool, action, resource, args)
     if any(f.severity in ("high", "critical") for f in findings):
         return findings  # denied outright; no need to evaluate data flow
     findings += business_rules(s, pol, led, tool, args, enrich)
-    findings += dlp(s, led, tool, args, action)
+    findings += dlp(s, pol, led, tool, args, action, resource)
     findings += provenance(s, led, tool, args, action)
     findings += echo(s, led, tool, args, action)
+    findings += store_poisoning(s, tool, args, action)
     if not any(SEV[f.severity] >= SEV["high"] for f in findings):
         findings += toxic_flow(s, led, tool, action)
-    return findings
+    return findings + corroborate(findings)

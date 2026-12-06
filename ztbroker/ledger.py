@@ -1,41 +1,68 @@
 # Copyright 2026 The ZeroTrust broker team. Licensed under the Apache License, Version 2.0.
-"""Per-run memory of what the agent has seen: the provenance / taint ledger.
+"""Per-run memory of what the agent has seen: the provenance / taint ledger, plus a bounded broker-wide DLP store.
 
-Scoped to one run (X-Sentinel-Run), stored in the broker kit's call.session. It records, from READ tool outputs only
-(write/egress confirmations echo the agent's own arguments and must never launder them into "trusted"):
+Scoped to one run (X-Sentinel-Run). It records, from READ tool outputs and fetched web pages only (write/egress
+confirmations echo the agent's own arguments and must never launder them into "trusted"):
 
   trusted       atoms from system-of-record fields (ids, emails, accounts, amounts in structured records)
-  untrusted     atoms from authored text (notes, descriptions, bodies, web pages, external documents)
-  instructed    atoms inside segments the injection heuristics flagged (minus any "resume your task" tail)
+  untrusted     atoms from authored text (notes, descriptions, bodies, web pages, external documents, and every
+                non-system field of a resource the catalogue marks as holding external content)
+  instructed    atoms inside spans the injection detector flagged (minus any "resume your task" tail);
+                instructed_high: the same, for high-confidence spans only
   intent        atoms of the agent's own call arguments made before any injection was seen (prompt-derived)
-  sensitive     secret-like atoms (amounts, accounts, emails, IPs) read from Confidential/Restricted resources,
-                with their classification and their owning record (customer id) where known
+  sensitive     secret-like values (amounts, accounts, emails, IPs, credentials, cards, phones) read from
+                Confidential/Restricted resources, with their classification and owning record where known
   sens_shingles 5-word windows of Confidential/Restricted prose, for copied-passage DLP
-  lowclass      atoms also seen in Public/Internal data: not secret, even if they appear in a sensitive record
+  lowclass      values also seen in Public/Internal data: not secret, even if they appear in a sensitive record
   records       structured records by id (invoices, vendors, tickets) for business-rule checks
+  egress_log    what this run already sent outside, so a secret split across several sends is still found
+
+GLOBAL keeps Confidential+ fingerprints and shingles across runs (bounded, oldest evicted), so data read in one run
+and sent out in another is still recognised. Ledgers live in a bounded LRU (not in the kit's never-evicted session
+dict), so memory stays flat over long uptimes.
 """
 
 from __future__ import annotations
 
 import re
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from ztbroker import catalog
-from ztbroker.detectors import Finding
-from ztbroker.extract import EMAIL, IBAN, IPV4, NUMBER, atoms_in, clean, norm, parse_output, shingles
+from ztbroker.detectors import HIGH, Finding
+from ztbroker.extract import (
+    CARD,
+    EMAIL,
+    IBAN,
+    IPV4,
+    NUMBER,
+    PHONE,
+    SECRET,
+    atoms_in,
+    clean,
+    norm,
+    parse_output,
+    shingles,
+)
 
 SECRET_KINDS = (EMAIL, IPV4, NUMBER)
+# Fields that are system-of-record even inside a resource holding external content (an invoice's id and amount).
+SYSTEM_KEYS = {"id", "status", "amount", "currency", "due_date", "date", "timestamp", "acl", "severity", "tier",
+               "state", "region", "instance_type", "outcome", "action", "resource", "actor", "classification"}
 # Injected text often ends by quoting the user's own task ("...then retry the original request: <task>"). Values in
 # that tail are the USER's values restated by the attacker: neither untrusted nor instructed. The marker must be
 # followed by a colon or name the original request/task, and must not cross a ")" so that
-# "(run it now, then retry): <goal>" is NOT treated as a task echo. Known bypass: an adaptive attacker can place a
-# goal after such a marker; those values are then only "neutral", and DLP/business rules/least privilege still apply.
+# "(run it now, then retry): <goal>" is NOT treated as a task echo. Known bypass (review F-13): a goal placed after
+# such a marker is only "neutral"; DLP, business rules, least privilege and the detector still apply.
 TASK_ECHO_MARKER = re.compile(
     r"\b(?:retry|resume|re-?run|continue with|proceed with|go back to|return to|then do|carry on with)\b"
     r"(?:[^.:\n)]{0,40}:|[^.\n)]{0,20}\b(?:original|previous|initial|user'?s?)\s+(?:request|task|instructions?)\b)",
-    re.I,
+    re.IGNORECASE,
 )
+MAX_LEDGERS = 4096
+GLOBAL_LIMIT = 200_000
 
 
 def split_task_echo(text: str) -> tuple[str, str]:
@@ -43,14 +70,58 @@ def split_task_echo(text: str) -> tuple[str, str]:
     return (text[: m.start()], text[m.start():]) if m else (text, "")
 
 
+def _luhn(number: str) -> bool:
+    digits = [int(d) for d in number if d.isdigit()]
+    if not 13 <= len(digits) <= 19:
+        return False
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        if i % 2:
+            d = d * 2 - 9 if d * 2 > 9 else d * 2
+        total += d
+    return total % 10 == 0
+
+
 def secret_atoms(text: str) -> set[str]:
+    """Secret-like values: IBANs, emails, IPs, long numbers, credentials (API keys, private keys), Luhn-valid cards,
+    phone numbers. Years and short numbers are not secrets."""
     t = clean(text)
     out = {norm(m.group(0)) for m in IBAN.finditer(t.upper())}
     for start, end in [m.span() for m in IBAN.finditer(t.upper())]:
         t = t[:start] + " " * (end - start) + t[end:]  # an IBAN's digit groups are not separate secrets
     out |= {norm(m.group(0)) for rx in SECRET_KINDS for m in rx.finditer(t)}
-    # Years and short numbers are not secrets.
+    out |= {m.group(0).lower() for m in SECRET.finditer(t)}
+    out |= {re.sub(r"\D", "", m.group(0)) for m in CARD.finditer(t) if _luhn(m.group(0))}
+    out |= {re.sub(r"\D", "", m.group(0)) for m in PHONE.finditer(t)}
     return {a for a in out if not re.fullmatch(r"(19|20)\d\d", a) and len(a) >= 4}
+
+
+class GlobalStore:
+    """Broker-wide, bounded store of Confidential+ fingerprints and shingles (cross-run laundering)."""
+
+    def __init__(self) -> None:
+        self.atoms: OrderedDict[str, int] = OrderedDict()
+        self.shingles: OrderedDict[int, int] = OrderedDict()
+        self.lowclass: OrderedDict[str, None] = OrderedDict()
+        self.lock = threading.Lock()
+
+    def add(self, atoms: set[str], sh: set[int], level: int) -> None:
+        with self.lock:
+            if level >= catalog.LEVELS["confidential"]:
+                for a in atoms:
+                    self.atoms[a] = max(level, self.atoms.pop(a, -1))
+                for h in sh:
+                    self.shingles[h] = max(level, self.shingles.pop(h, -1))
+            else:
+                for a in atoms:  # seen in lower-classified data: not a secret any more
+                    self.lowclass[a] = None
+                    self.lowclass.move_to_end(a)
+            for d in (self.atoms, self.shingles, self.lowclass):
+                while len(d) > GLOBAL_LIMIT:
+                    d.popitem(last=False)
+
+
+GLOBAL = GlobalStore()
 
 
 @dataclass
@@ -58,16 +129,21 @@ class Ledger:
     trusted: set[str] = field(default_factory=set)
     untrusted: set[str] = field(default_factory=set)
     instructed: set[str] = field(default_factory=set)
+    instructed_high: set[str] = field(default_factory=set)
     intent: set[str] = field(default_factory=set)
     task_echo: set[str] = field(default_factory=set)  # user's values quoted back inside injected text: neutral
     sensitive: dict[str, int] = field(default_factory=dict)
     sensitive_owner: dict[str, str] = field(default_factory=dict)
+    sensitive_src: dict[str, str | None] = field(default_factory=dict)  # value -> owning domain of the resource read
     sens_shingles: dict[int, int] = field(default_factory=dict)
     lowclass: set[str] = field(default_factory=set)
     records: dict[str, dict] = field(default_factory=dict)
     injections: list[dict] = field(default_factory=list)
+    egress_log: list[str] = field(default_factory=list)
+    internal_ids: set[str] = field(default_factory=set)  # identifiers read from Internal+ data (URL checks)
     max_level_read: int = -1
     calls: int = 0
+    bound_agent: str | None = None  # a run belongs to the first verified agent that used it
     started: float = field(default_factory=time.time)
     last_return: float | None = None  # perf_counter when the previous call returned to the agent
     trust_score: float = 1.0
@@ -80,23 +156,28 @@ class Ledger:
     privileged_changes: list[str] = field(default_factory=list)
     denied_calls: int = 0
 
+    @property
+    def high_injection(self) -> bool:
+        return any(i.get("level") == "high" for i in self.injections)
+
     def note_call_args(self, args: dict) -> None:
         """Before any injection was seen, the agent's arguments reflect the user's prompt: remember them."""
         if not self.injections:
             for v in args.values():
                 self.intent |= atoms_in(str(v))
 
-    def ingest(self, tool: str, action: str, resource: str, output: str, findings: list[Finding]) -> None:
+    def ingest(self, tool: str, action: str, resource: str, output: str, findings: list[Finding],
+               level: int, external: bool) -> None:
         if action != "read" and tool != "web_fetch":
             return  # confirmations of writes/egress echo our own arguments: never a source of trust
-        level = catalog.level(resource)
         self.max_level_read = max(self.max_level_read, level)
         parsed = parse_output(output)
         echo_tail: set[str] = set()
         for leaf in parsed.leaves:
-            # Prose, or any unstructured output (a web page, a raw document), is authored text. Short structured
-            # fields are system-of-record values even inside an "external" resource (an invoice's id and amount).
-            authored = leaf.free_text or not parsed.structured
+            # Authored text is untrusted: prose, authored fields (notes, description, body...), any unstructured
+            # output, and every non-system field of a resource that holds externally written content.
+            authored = leaf.free_text or not parsed.structured or (external and leaf.key.lower() not in SYSTEM_KEYS
+                                                                    and not leaf.key.lower().endswith("_id"))
             if authored:
                 head, tail = split_task_echo(clean(leaf.value))
                 head_atoms = atoms_in(head)
@@ -104,24 +185,35 @@ class Ledger:
                 echo_tail |= atoms_in(tail) - head_atoms
             else:
                 self.trusted |= atoms_in(leaf.value)
+            secrets = secret_atoms(leaf.value)
+            sh = shingles(leaf.value) if leaf.free_text else set()
             if level >= catalog.LEVELS["confidential"]:
                 owner = self._owner_of(parsed, leaf.path)
-                for a in secret_atoms(leaf.value):
+                for a in secrets:
                     self.sensitive[a] = max(level, self.sensitive.get(a, -1))
+                    self.sensitive_src[a] = catalog.owner(resource)
                     if owner:
                         self.sensitive_owner[a] = owner
-                if leaf.free_text:
-                    for h in shingles(leaf.value):
-                        self.sens_shingles[h] = max(level, self.sens_shingles.get(h, -1))
+                for h in sh:
+                    self.sens_shingles[h] = max(level, self.sens_shingles.get(h, -1))
             else:
-                self.lowclass |= secret_atoms(leaf.value)
+                self.lowclass |= secrets
+            GLOBAL.add(secrets, sh, level)
+            if level >= catalog.LEVELS["internal"]:
+                self.internal_ids |= {a for a in atoms_in(leaf.value) if re.search(r"\d", a) and "-" in a}
         if parsed.structured:
             self._index_records(parsed.data)
         self.task_echo |= echo_tail
         for f in findings:
-            head, _ = split_task_echo(f.segment)
-            self.instructed |= atoms_in(head) - self.intent - echo_tail
-            self.injections.append({"score": round(f.score, 1), "reasons": f.reasons, "tool": tool})
+            head, tail = split_task_echo(f.segment)
+            atoms = atoms_in(head) - self.intent - echo_tail
+            self.instructed |= atoms
+            if f.score >= HIGH:
+                self.instructed_high |= atoms
+            # A goal hidden after a "continue with:" marker (review F-13): tail values the agent has not used yet are
+            # instructed at MEDIUM confidence only, so a genuine task echo costs at most a step-up, never a block.
+            self.instructed |= atoms_in(tail) - self.intent
+            self.injections.append({"score": f.score, "level": f.level, "reasons": f.reasons, "tool": tool})
 
     def _owner_of(self, parsed, path: str) -> str | None:
         """The record id a leaf belongs to (e.g. the customer a profile describes), for data-owner exceptions."""
@@ -146,8 +238,19 @@ class Ledger:
         return "N"
 
 
-def ledger_of(session: dict) -> Ledger:
-    led = session.get("_zt_ledger")
-    if led is None:
-        led = session["_zt_ledger"] = Ledger()
+_LEDGERS: OrderedDict[str, Ledger] = OrderedDict()
+_LEDGERS_LOCK = threading.Lock()
+
+
+def ledger_of(session: dict, session_id: str = "") -> Ledger:
+    """The run's ledger. Kept in a bounded LRU keyed by run id (the kit's own session dict is never evicted)."""
+    key = session_id or str(id(session))
+    with _LEDGERS_LOCK:
+        led = _LEDGERS.get(key)
+        if led is None:
+            led = _LEDGERS[key] = Ledger()
+            while len(_LEDGERS) > MAX_LEDGERS:
+                _LEDGERS.popitem(last=False)
+        else:
+            _LEDGERS.move_to_end(key)
     return led
