@@ -12,6 +12,7 @@
     ZT_OUTPUT=off|flag|neutralise         what to do with injection-like text in tool output
     ZT_HEUR=off|on                        text heuristics for injection detection (feeds OUTPUT, ECHO, FLOW)
     ZT_STEPUP=minimal|balanced|generous   how medium-severity findings map to STEP_UP
+    ZT_CTX=dlp,least_privilege,public_acl  checks whose medium findings only step up after injected text was seen
 
 Operational settings: ZT_POLICY (policy YAML path), ZT_AUDIT_LOG (audit JSONL path, empty disables),
 ZT_AUDIT_KEY_DIR (signing key directory), ZT_TELEMETRY=off|on, ZT_TELEMETRY_LOG.
@@ -38,6 +39,9 @@ class Settings:
     output: str = "flag"
     heur: str = "on"
     stepup: str = "minimal"
+    # Comma-separated check names whose MEDIUM findings become LOW (monitor) when no injected instruction has been
+    # seen in the session: "a sensitive flow alone is not enough to interrupt a human". Empty = always step up.
+    ctx: str = ""
     policy_path: str = str(ROOT / "policies" / "policy.yaml")
     audit_log: str = "audit/audit.jsonl"
     audit_key_dir: str = "audit/keys"

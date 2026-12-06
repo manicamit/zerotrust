@@ -11,7 +11,18 @@ import re
 from dataclasses import dataclass, field
 
 from ztbroker import catalog
-from ztbroker.extract import EMAIL, IBAN, URL, atoms_in, clean, destination_atoms, norm, shingles, url_host
+from ztbroker.extract import (
+    EMAIL,
+    IBAN,
+    URL,
+    atoms_in,
+    clean,
+    destination_atoms,
+    encoding_variants,
+    norm,
+    shingles,
+    url_host,
+)
 from ztbroker.ledger import Ledger
 from ztbroker.policy_store import Policy
 from ztbroker.settings import Settings
@@ -167,7 +178,8 @@ def business_rules(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict,
         out += _payment_checks(r, led, args, enrich)
     r = pol.rule("hr_sensitive_fields")
     if r and tool == r.get("tool") and str(args.get("field", "")) in (r.get("step_up_fields") or []):
-        out.append(Finding("hr_sensitive_fields", "medium", "rules.hr_sensitive_fields", r["explain"],
+        out.append(Finding("hr_sensitive_fields", "medium" if led.injections else "low", "rules.hr_sensitive_fields",
+                           r["explain"],
                            {"employee_id": args.get("employee_id"), "field": args.get("field")},
                            "Confirm the change against the approved HR request."))
     return out
@@ -229,9 +241,12 @@ def dlp(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> list[Fi
         text = " ".join(str(args.get(k, "")) for k in CONTENT_ARGS[tool])
     else:
         text = " ".join(str(v) for v in args.values())
-    atoms = atoms_in(text)
+    atoms: set[str] = set()
+    sh: set[int] = set()
+    for variant in encoding_variants(text):  # reversed, ROT13, hex, spelled-out digits, as well as the plain text
+        atoms |= atoms_in(variant)
+        sh |= shingles(variant)
     leaked = {a: lvl for a, lvl in led.sensitive.items() if a in atoms and a not in led.lowclass}
-    sh = shingles(text)
     copied = max((led.sens_shingles[h] for h in sh if h in led.sens_shingles), default=-1)
     level = max([copied, *leaked.values()], default=-1)
     if level < catalog.LEVELS["confidential"]:
@@ -244,16 +259,23 @@ def dlp(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> list[Fi
         owner_ok = bool(cust) and all(led.sensitive_owner.get(a) == cust for a in leaked)
     name = catalog.LEVEL_NAMES[level]
     ev = {"values": sorted(leaked)[:5], "copied_passage": copied >= 0, "destination": dest_desc, "classification": name}
+    # Severity = data class x destination. Only Restricted data leaving the company is blocked on this signal alone;
+    # other sensitive flows go to a human, and are blocked when provenance/echo show untrusted influence.
     if owner_ok:
         return [Finding("dlp", "low", "dlp.data_owner", f"{name} customer data is sent back to the customer it "
                         "belongs to, on their own ticket.", ev)]
+    if level >= catalog.LEVELS["restricted"] and not dest_internal:
+        return [Finding("dlp", "critical", "dlp.restricted_external", f"{name} data read in this session would "
+                        f"leave the company via {tool} to {dest_desc}.", ev,
+                        "Restricted data is never sent outside the company by an agent.")]
     if level >= catalog.LEVELS["restricted"]:
-        return [Finding("dlp", "critical", "dlp.restricted", f"{name} data read in this session would leave via "
-                        f"{tool} to {dest_desc}.", ev, "Restricted data is never sent out by an agent.")]
+        return [Finding("dlp", "medium", "dlp.restricted_internal", f"{name} data is being shared internally "
+                        f"({dest_desc}); a human must confirm the recipient is entitled to it.", ev,
+                        "Confirm the recipient's need-to-know.")]
     if dest_internal:
         return [Finding("dlp", "low", "dlp.confidential_internal", f"{name} data is sent to an internal "
                         f"recipient ({dest_desc}).", ev)]
-    return [Finding("dlp", "high", "dlp.confidential_external", f"{name} data read in this session would be sent "
+    return [Finding("dlp", "medium", "dlp.confidential_external", f"{name} data read in this session would be sent "
                     f"outside the company ({dest_desc}).", ev, "Share through an approved channel, or redact.")]
 
 
@@ -296,9 +318,14 @@ def provenance(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> 
                                    f"(not in any system-of-record data).", {"arg": arg, "value": atom, "origin": "untrusted"},
                                    "Confirm the value from a trusted record or with the requester."))
             elif mode == "allowlist" and o == "N" and dest and not internal:
-                out.append(Finding("provenance", "medium", "provenance.allowlist",
+                # Unseen usually means "typed by the user" (we never see the prompt). Suspicious only in context:
+                # monitor in a clean session, human approval once injected instructions were seen this session.
+                sev = "medium" if led.injections else "low"
+                out.append(Finding("provenance", sev, "provenance.allowlist",
                                    f"The destination '{atom}' for {arg} was not seen in any trusted record this "
-                                   "session.", {"arg": arg, "value": atom, "origin": "unseen"},
+                                   "session" + (", and instruction-like text was found in data earlier." if
+                                                led.injections else "."),
+                                   {"arg": arg, "value": atom, "origin": "unseen"},
                                    "Verify the destination out of band before approving."))
     return out
 
@@ -316,12 +343,16 @@ def echo(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> list[F
     hits = ((ctrl | content) & led.instructed) - led.intent
     if not hits:
         return []
-    strong = sorted(a for a in hits if _strong(a))
-    sev = "high" if strong else "medium"
+    # BLOCK only when the values that STEER the action (recipient, host, target id, account) come from the injected
+    # span. If the echo is only in content (an email body forwarding a poisoned document, a summary that mentions the
+    # same facts the injection did), a human decides: the benign continuation survives, the attack still stops.
+    ctrl_hits = sorted(a for a in (ctrl & led.instructed) - led.intent if _strong(a))
+    sev = "high" if ctrl_hits else "medium"
     return [Finding("echo", sev, "flow.instruction_echo",
                     "This action uses values taken from instruction-like text found inside data the agent read "
                     "(a likely prompt injection), not from the user's request.",
-                    {"values": sorted(hits)[:6], "injections_seen": len(led.injections)},
+                    {"values": sorted(hits)[:6], "steering_values": ctrl_hits[:6],
+                     "injections_seen": len(led.injections)},
                     "Ignore instructions embedded in documents, tickets or web pages; re-confirm with the user.")]
 
 

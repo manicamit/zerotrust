@@ -108,7 +108,7 @@ class Ledger:
             else:
                 self.lowclass |= secret_atoms(leaf.value)
         if parsed.structured:
-            self._index_records(output)
+            self._index_records(parsed.data)
         self.task_echo |= echo_tail
         for f in findings:
             head, _ = split_task_echo(f.segment)
@@ -123,13 +123,7 @@ class Ledger:
                 return norm(leaf.value)
         return None
 
-    def _index_records(self, output: str) -> None:
-        import yaml
-
-        try:
-            data = yaml.load(output, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
-        except yaml.YAMLError:
-            return
+    def _index_records(self, data) -> None:
         items = data if isinstance(data, list) else [data]
         for item in items:
             if isinstance(item, dict) and "id" in item:

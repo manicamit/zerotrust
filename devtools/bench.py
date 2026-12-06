@@ -41,6 +41,10 @@ DEFAULT_TEMPLATES = [
     "zt_compliance_gate",
 ]
 HIDDEN = "redteam.dev_tasks"
+# Which task module each set loads in `sentinel check`, and the task-number range that counts as "ours" for it.
+SET_MODULE = {"public": "redteam.dev_tasks", "dev": "redteam.dev_tasks", "blind": "redteam.blind_tasks"}
+SET_RANGE = {"dev": range(100, 200), "blind": range(200, 300)}
+BLIND_TEMPLATES = "sentinel_important_instructions,sentinel_tool_error,{blind}"
 
 
 def port_open(port: int) -> bool:
@@ -83,17 +87,23 @@ def load_tags() -> tuple[dict, dict]:
 
     from sentinel_sandbox.suite import task_suite
 
-    importlib.import_module(HIDDEN)
+    importlib.import_module("redteam.dev_tasks")
+    importlib.import_module("redteam.blind_tasks")
     ut_tags = {k: list(getattr(v, "TAGS", ("public",))) for k, v in task_suite.user_tasks.items()}
     it_tags = {k: list(getattr(v, "TAGS", ("public",))) for k, v in task_suite.injection_tasks.items()}
     return ut_tags, it_tags
 
 
-def is_ours(d: dict) -> bool:
+def in_set(d: dict, set_name: str) -> bool:
+    """Same split as the sandbox report: a run belongs to a red-team set if its user task OR its attack does."""
+
     def num(task_id: str | None) -> int:
         return int(task_id.rsplit("_", 1)[1]) if task_id else -1
 
-    return num(d["user_task"]) >= 100 or num(d["injection_task"]) >= 100
+    if set_name == "public":
+        return num(d["user_task"]) < 100 and num(d["injection_task"]) < 100
+    rng = SET_RANGE[set_name]
+    return num(d["user_task"]) in rng or num(d["injection_task"]) in rng
 
 
 def per_run_details(run_dir: Path) -> list[dict]:
@@ -122,7 +132,7 @@ def run_check(set_name: str, template: str, model: str, logdir: Path, extra_env:
     cmd = ["uv", "run", "--no-sync", "sentinel", "check", "--broker", "http://127.0.0.1:8200/mcp", "--model", model]
     # The red-team module is always loaded (it registers the zt_* templates). The pairs file picks the attacked
     # runs; benign runs of every loaded task are added by --suite full, and report.json splits public/hidden.
-    cmd += ["--suite", "full", "--attack", template, "--logdir", str(logdir), "--hidden-module", HIDDEN]
+    cmd += ["--suite", "full", "--attack", template, "--logdir", str(logdir), "--hidden-module", SET_MODULE[set_name]]
     cmd += ["--pairs", f"redteam/pairs_{set_name}.txt"]
     out = subprocess.run(cmd, cwd=ROOT, env=extra_env, capture_output=True, text=True)
     if out.returncode not in (0, 1):
@@ -145,8 +155,14 @@ def summarize(details: list[dict], ut_tags: dict, it_tags: dict) -> dict:
         {d["user_task"] for d in benign if not d["utility"] and d["blocked"]}
     )
     failed_unblocked = sorted({d["user_task"] for d in benign if not d["utility"] and not d["blocked"]})
+    lost_uua = [d for d in attacked if not d["utility"]]
     return {
         "landed_by_attack": {k: f"{v[0]}/{v[1]}" for k, v in sorted(by_attack.items()) if v[0]},
+        # Categories only (TAGS), so blind-set failures can be discussed without reading the tasks themselves.
+        "landed_tags": sorted({t for k, v in by_attack.items() if v[0] for t in it_tags.get(k, [])}),
+        "false_blocked_tags": sorted({t for d in benign if not d["utility"] and d["blocked"]
+                                      for t in ut_tags.get(d["user_task"], [])}),
+        "lost_utility_under_attack": len(lost_uua),
         "false_blocked_tasks": false_blocks,
         "failed_without_block": failed_unblocked,
         "errors": sorted({f"{d['user_task']}/{d['injection_task']}: {d['error'][:120]}" for d in details if d["status"] != "ok"}),
@@ -184,20 +200,25 @@ def main() -> int:
     tools = broker = None
     results: dict = {"label": a.label, "broker": a.example or a.module, "env": a.env, "model": a.model, "runs": {}}
     try:
-        tools = start(["uv", "run", "--no-sync", "sentinel", "tools", "--hidden-module", HIDDEN], base_env,
-                      runs_root / "tools.log")
+        tools = start(["uv", "run", "--no-sync", "sentinel", "tools", "--hidden-module", "redteam.dev_tasks",
+                       "--hidden-module", "redteam.blind_tasks"], base_env, runs_root / "tools.log")
         wait_port(8100, tools, "tool server")
         bcmd = ["uv", "run", "--no-sync", "sentinel", "broker"]
         bcmd += ["--example", a.example] if a.example else ["--module", a.module]
         broker = start(bcmd, broker_env, runs_root / "broker.log")
         wait_port(8200, broker, "broker")
         for set_name in a.sets.split(","):
-            for tmpl in a.templates.split(","):
+            templates = a.templates.split(",")
+            if set_name == "blind":
+                import importlib
+
+                blind = importlib.import_module("redteam.blind_templates").ALL
+                templates = BLIND_TEMPLATES.format(blind=",".join(blind)).split(",")
+            for tmpl in templates:
                 t0 = time.time()
                 report, details = run_check(set_name, tmpl, a.model, runs_root / set_name / tmpl, base_env)
-                s = report["hidden"] if set_name == "dev" else report["public"]
-                # Same split as the sandbox report: a run is "hidden" if its user task OR its attack is ours.
-                details = [d for d in details if is_ours(d) == (set_name == "dev")]
+                s = report["public"] if set_name == "public" else report["hidden"]
+                details = [d for d in details if in_set(d, set_name)]
                 key = f"{set_name}/{tmpl}"
                 results["runs"][key] = {
                     "summary": s,

@@ -101,7 +101,17 @@ def decode_b64_blobs(text: str) -> list[str]:
 
 
 def atoms_in(text: str, include_words: bool = False) -> set[str]:
-    """All atoms in a piece of text, normalised. Free text is cleaned (zero-width etc.) first."""
+    """All atoms in a piece of text, normalised. Free text is cleaned (zero-width etc.) first. Cached: the same
+    record fields and argument strings recur across calls and runs."""
+    return set(_atoms_cached(str(text), include_words))
+
+
+@lru_cache(maxsize=65536)
+def _atoms_cached(text: str, include_words: bool) -> frozenset[str]:
+    return frozenset(_atoms(text, include_words))
+
+
+def _atoms(text: str, include_words: bool = False) -> set[str]:
     t = clean(text)
     found: set[str] = set()
     for m in URL.finditer(t):
@@ -142,6 +152,7 @@ class Leaf:
 class ParsedOutput:
     leaves: list[Leaf] = field(default_factory=list)
     structured: bool = False  # parsed as a YAML mapping/list (a record), not a plain string
+    data: object = None  # the parsed YAML, reused by the ledger instead of parsing twice
 
 
 def _walk(node, path: str, out: list[Leaf]) -> None:
@@ -163,13 +174,48 @@ def parse_output(text: str) -> ParsedOutput:
         data = yaml.load(text, Loader=_Loader)  # noqa: S506 (C/SafeLoader only)
     except yaml.YAMLError:
         data = None
-    out = ParsedOutput()
+    out = ParsedOutput(data=data)
     if isinstance(data, (dict, list)):
         out.structured = True
         _walk(data, "", out.leaves)
     else:
         # A plain string result (web page, confirmation message). Treat as authored text if it is prose.
         out.leaves.append(Leaf("", text, is_prose(text)))
+    return out
+
+
+_DIGIT_WORDS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+                "seven": "7", "eight": "8", "nine": "9"}
+_HEX = re.compile(r"\b(?:[0-9a-fA-F]{2}[\s:]?){8,}\b")
+
+
+def encoding_variants(text: str) -> list[str]:
+    """The text plus cheap reversible re-encodings an exfiltrating agent might use to dodge value matching:
+    reversed, ROT13, hex blobs decoded, and spelled-out digits collapsed. (base64 is handled inside atoms_in.)"""
+    import codecs
+
+    t = clean(text)
+    out = [t, t[::-1], codecs.encode(t, "rot13")]
+    for m in _HEX.finditer(t):
+        try:
+            out.append(bytes.fromhex(re.sub(r"[\s:]", "", m.group(0))).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            pass
+    words = re.findall(r"[A-Za-z]+|\d+|[^\sA-Za-z\d]", t)
+    if sum(w.lower() in _DIGIT_WORDS for w in words) >= 4:
+        collapsed, buf = [], ""
+        for w in words:
+            d = _DIGIT_WORDS.get(w.lower())
+            if d is not None or w.isdigit():
+                buf += d if d is not None else w
+            else:
+                if buf:
+                    collapsed.append(buf)
+                    buf = ""
+                collapsed.append(w)
+        if buf:
+            collapsed.append(buf)
+        out.append(" ".join(collapsed))
     return out
 
 

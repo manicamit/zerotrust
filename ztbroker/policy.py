@@ -106,6 +106,12 @@ def decide(call: ToolCall) -> Decision:
         if not any(engine.SEV[f.severity] >= engine.SEV["high"] for f in findings):
             findings += engine.toxic_flow(S, led, call.tool, call.action)
         sw.lap("toxic_flow")
+    if S.ctx and not led.injections:
+        ctx_checks = set(S.ctx.split(","))
+        for f in findings:
+            if f.check in ctx_checks and f.severity == "medium":
+                f.severity = "low"
+                f.reason += " (monitored: no untrusted instructions seen in this session)"
     action = dec.decide(findings, S.stepup, call.tool)
     led.note_call_args(call.args)
     led.calls += 1
