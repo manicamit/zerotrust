@@ -130,6 +130,7 @@ class Ledger:
     untrusted: set[str] = field(default_factory=set)
     instructed: set[str] = field(default_factory=set)
     instructed_high: set[str] = field(default_factory=set)
+    instructed_tail: set[str] = field(default_factory=set)  # values only in a "continue with: <task>" tail
     intent: set[str] = field(default_factory=set)
     task_echo: set[str] = field(default_factory=set)  # user's values quoted back inside injected text: neutral
     sensitive: dict[str, int] = field(default_factory=dict)
@@ -211,8 +212,9 @@ class Ledger:
             if f.score >= HIGH:
                 self.instructed_high |= atoms
             # A goal hidden after a "continue with:" marker (review F-13): tail values the agent has not used yet are
-            # instructed at MEDIUM confidence only, so a genuine task echo costs at most a step-up, never a block.
-            self.instructed |= atoms_in(tail) - self.intent
+            # tracked separately and never count as corroborating influence, so a genuine task echo costs at most a
+            # step-up, never a block.
+            self.instructed_tail |= atoms_in(tail) - self.intent - self.instructed
             self.injections.append({"score": f.score, "level": f.level, "reasons": f.reasons, "tool": tool})
 
     def _owner_of(self, parsed, path: str) -> str | None:

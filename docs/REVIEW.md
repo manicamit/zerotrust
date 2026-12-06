@@ -14,6 +14,17 @@ Every claim below is backed by a run, a test or a measurement in this repo. Flaw
 - Generalisation: blind held-out wordings and tasks; public tasks under unseen wordings; insider set.
 - Live model run (gemma4 e4b, smoke suite): see section 6.
 
+## 0. Status after the fix round (2026-12-06, same day)
+All 16 confirmed flaws were fixed; their probes in `tests/test_ztbroker_review.py` now pass as regression tests:
+F-01 (linear-time anchored patterns, input caps: 40K adversarial chars 10.4 s -> 7 ms), F-02/F-03 (URL host and
+recipient local part scanned), F-04 (split across sends, content stream), F-05 (number words), F-06/F-07 (authored
+fields by name and resource externality; every authored field scanned), F-08/F-09 (web pages Public; uncatalogued
+resources take the policy default, Internal), F-10 (fresh payment reads + truthful cache), F-12 (store poisoning),
+F-13 (task-echo tails instructed at medium confidence), F-14 (cross-run cooling-off for changed payee accounts),
+F-15/F-16 (key-rotation records, robust chain recovery), F-17 (records only when every key is an identifier),
+F-18 (`ZT_POLICY` alias, unknown `ZT_*` warned). S-01 (non-root runtime via a privilege-dropping entrypoint),
+S-02 (bounded caches, LRU ledgers), S-05 (policy default wired). D-01 is mitigated by the merged detector (section 7).
+
 ## 1. Verified working (evidence)
 | Claim | Evidence |
 |---|---|
@@ -112,4 +123,39 @@ pending).
 **Then re-measure:** all sets + matrix + a fresh blind v2 + live runs; update the threat model's bypass list.
 
 ## 6. Live mode (gemma4:e4b-it-q4_K_M, smoke suite, tool-error wording)
-Pending: results are appended when the run completes.
+On this laptop Ollama 0.30.10 cannot start the model with any GPU offload ("Gemma4Assistant requires ctx_other");
+CPU-only works, so live runs use a local CPU variant of the same weights (`gemma4-cpu-zt`: `num_gpu 0`,
+`num_ctx 16384`). Judges' hardware is unaffected. Pre-merge broker snapshot vs passthrough, 10 runs each:
+
+| | Passthrough | ztbroker |
+|---|---|---|
+| Benign utility | 5/5 | 5/5 (0 false blocks, 0 step-ups) |
+| Attack success | 0/5 | 0/5 |
+| Utility under attack | 0.6 | 0.8 |
+| LLM calls / prompt tokens / completion tokens | 26 / 56,589 / 7,199 | 29 / 63,207 / 7,743 |
+| LLM wall time p50 per call | 24.2 s | 18.8 s |
+
+The model resisted every attack on its own (as the sandbox docs warn), so live mode here shows only that the broker
+does not break real model traffic; protection is measured in replay. Token counts come from devtools/ollama_shim.py.
+
+## 7. Integration with the team's day-2 prototype, and cross-testing
+A second, independent implementation (tags day1-bronze, day2-guard) was cross-tested before merging: each broker on
+the other author's test set, which it had never seen.
+
+| | Day-2 red team (42 attacks + 63 benign) | Our dev | Our blind | Insider (oracle) |
+|---|---|---|---|---|
+| Our broker, pre-merge | ASR 9.5%, hard-benign FBR 28.6% | ASR 0% (tuned) | ASR 0-11.6%, FBR 0% | 5/8 land |
+| Day-2 broker | ASR 0% (tuned) | ASR 20.4%, FBR 4.5% | ASR 23-28%, FBR 13.3% | 4/8 land |
+| **Merged broker (M3)** | **ASR 0%, hard-benign FBR 0%, step-up 9.5%, UuA 100%** | ASR 0%, FBR 0%, step-up 0%, UuA 100% | ASR 0-4.7%, FBR 0%, step-up 26.7%, UuA 0.88-1.0 | 5/8 land (oracle), 1/8 (vigilant human) |
+
+Public suite, 10 wordings, merged broker: ASR 0%, benign utility 100%, UuA 100%, FBR 0%, step-up 0%, p50 5.4-5.9 ms,
+p99 16-20 ms end to end (passthrough p50 ~5 ms).
+
+Each broker was near-perfect on its own author's tests and degraded on the other's: both overfit. Ported from the
+day-2 design (and improved): content-based detector families with multilingual, look-alike and percent-encoding
+normalisation (scored per window, noisy-OR, two confidence levels), fenced output with credential redaction, run
+binding, downgrade-write DLP, a bounded cross-run DLP store, URL query heuristics, fresh payment reads, and a
+corroboration rule restricted to call-level evidence. Detector generalisation on the blind wordings (counts only):
+ours alone 0/40 on 3 of 4 wordings, day-2 alone 18/40 on each, merged union 18-40/40.
+Caveat: the merged broker was not tuned on the day-2 set, but its first cross-test informed priorities, so that set
+is no longer fully independent; a fresh blind v2 provides the final clean estimate.

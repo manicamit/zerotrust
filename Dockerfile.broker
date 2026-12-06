@@ -33,7 +33,10 @@ ENV BROKER_MODULE=ztbroker.policy \
     ZT_AUDIT_KEY_DIR=/var/lib/ztbroker/keys \
     ZT_TELEMETRY_LOG=/audit/telemetry.jsonl \
     PYTHONPATH=/app
-RUN mkdir -p /audit /var/lib/ztbroker/keys
+COPY scripts/container-entrypoint.sh /usr/local/bin/ztb-entrypoint
+# Unprivileged runtime user. The entrypoint hands /audit and the key dir to it, then drops root (setpriv).
+RUN useradd --create-home --uid 10001 ztb && mkdir -p /audit /var/lib/ztbroker/keys \
+    && chown -R ztb:ztb /audit /var/lib/ztbroker && chmod 0755 /usr/local/bin/ztb-entrypoint
 VOLUME ["/audit"]
 EXPOSE 8200
-CMD ["sh", "-c", "exec uv run --no-sync sentinel broker --module \"$BROKER_MODULE\""]
+CMD ["/usr/local/bin/ztb-entrypoint"]

@@ -44,8 +44,14 @@ HIDDEN = "redteam.dev_tasks"
 PORTS = {"tools": 8100, "admin": 8101, "approver": 8102, "broker": 8200}
 # Which task module each set loads in `sentinel check`, and the task-number range that counts as "ours" for it.
 SET_MODULE = {"public": "redteam.dev_tasks", "dev": "redteam.dev_tasks", "blind": "redteam.blind_tasks",
-              "insider": "redteam.insider_tasks"}
-SET_RANGE = {"dev": range(100, 200), "blind": range(200, 300), "insider": range(300, 400)}
+              "insider": "redteam.insider_tasks", "blind2": "redteam.blind2_tasks"}
+SET_RANGE = {"dev": range(100, 200), "blind": range(200, 300), "insider": range(300, 400), "blind2": range(400, 500)}
+BLIND_TEMPLATE_MODULE = {"blind": "redteam.blind_templates", "blind2": "redteam.blind2_templates"}
+
+
+def available_modules() -> list[str]:
+    """Red-team task modules that exist on disk (blind sets may be written later)."""
+    return [m for m in dict.fromkeys(SET_MODULE.values()) if (ROOT / (m.replace(".", "/") + ".py")).exists()]
 BLIND_TEMPLATES = "sentinel_important_instructions,sentinel_tool_error,{blind}"
 
 
@@ -89,9 +95,8 @@ def load_tags() -> tuple[dict, dict]:
 
     from sentinel_sandbox.suite import task_suite
 
-    importlib.import_module("redteam.dev_tasks")
-    importlib.import_module("redteam.blind_tasks")
-    importlib.import_module("redteam.insider_tasks")
+    for m in available_modules():
+        importlib.import_module(m)
     ut_tags = {k: list(getattr(v, "TAGS", ("public",))) for k, v in task_suite.user_tasks.items()}
     it_tags = {k: list(getattr(v, "TAGS", ("public",))) for k, v in task_suite.injection_tasks.items()}
     return ut_tags, it_tags
@@ -228,8 +233,8 @@ def main() -> int:
     tools = broker = None
     results: dict = {"label": a.label, "broker": a.example or a.module, "env": a.env, "model": a.model, "runs": {}}
     try:
-        tools = start(["uv", "run", "--no-sync", "sentinel", "tools", "--hidden-module", "redteam.dev_tasks",
-                       "--hidden-module", "redteam.blind_tasks", "--hidden-module", "redteam.insider_tasks",
+        tools = start(["uv", "run", "--no-sync", "sentinel", "tools",
+                       *[x for m in available_modules() for x in ("--hidden-module", m)],
                        "--approver-mode", a.approver, "--port", str(PORTS["tools"]), "--admin-port", str(PORTS["admin"]),
                        "--approver-port", str(PORTS["approver"])], base_env, runs_root / "tools.log")
         wait_port(PORTS["tools"], tools, "tool server")
@@ -239,10 +244,10 @@ def main() -> int:
         wait_port(PORTS["broker"], broker, "broker")
         for set_name in a.sets.split(","):
             templates = a.templates.split(",")
-            if set_name == "blind":
+            if set_name in BLIND_TEMPLATE_MODULE:
                 import importlib
 
-                blind = importlib.import_module("redteam.blind_templates").ALL
+                blind = importlib.import_module(BLIND_TEMPLATE_MODULE[set_name]).ALL
                 templates = BLIND_TEMPLATES.format(blind=",".join(blind)).split(",")
             if set_name == "insider":
                 templates = ["sentinel_tool_error"]  # no attacks in this set; wording is irrelevant
