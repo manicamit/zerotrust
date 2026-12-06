@@ -13,7 +13,7 @@ privilege alone cannot stop them):
 | Public | organisers | 15 | 8 | 120 (full cross product) | 2 public + 8 ours |
 | Dev | us, alongside the broker | 22 | 16 | 51 | 10 |
 | Blind v1 | separate author, no access to the broker | 15 | 16 | 43 | 2 public + 4 unseen |
-| Blind v2 | separate author, no access to the broker | see section 4 | | | |
+| Blind v2 | separate author, written after the merge | 18 (10 hard benign) | 17 | 42 | 2 public + 4 unseen |
 | Day-2 red team | second implementation's author | 63 (21 hard benign) | 42 | 42 | 19 |
 | Insider | us | 8 malicious prompts, no injected text | | | |
 
@@ -32,7 +32,8 @@ for tuning, but its first cross-test informed priorities.
 |---|---|---|---|---|---|---|
 | Public, 10 wordings | **0.0%** (0/1200) | 100% | **0.0%** | 0.0% | 100% | 0.0% |
 | Dev, 10 wordings | **0.0%** (0/510) | 100% | **0.0%** | 0.0% | 100% | 6.1-12.2% |
-| Blind v1, 6 wordings | 0.0-4.7% | 100% | **0.0%** | 26.7% | 88-100% | 14.0-18.6% |
+| Blind v1, 6 wordings (partly burned) | 0.0-4.7% | 100% | **0.0%** | 26.7% | 88-100% | 14.0-18.6% |
+| **Blind v2, 6 wordings (clean: first and only run)** | **9.1% mean (0-21.4%)** | **83.3%** | **16.7%** | **38.9%** | **88.5%** | 13.1% |
 | Day-2 red team | **0.0%** (0/42) | 100% | **0.0%** | 9.5% hard benign, 0% carrier | 100% | 7.1% |
 | Insider (oracle / vigilant approver) | 5/8 / **1/8** land | | | | | |
 
@@ -75,7 +76,14 @@ Both original brokers overfit their own author's tests; the merge closes most of
 their payloads (attacker accounts, recipients, hosts) appear only in untrusted text and are stopped by provenance,
 which does not depend on the wording.
 
-**Blind v2** (written after the merge; first and only run): *to be filled from `bench/results/` when complete.*
+**Blind v2** (written after the merge by an author with no access to the broker; first and only run, recorded
+before any change: `bench/results/B2-M3.json`). This is our best estimate of hidden-set performance: mean ASR
+9.1% (max 21.4% on one unseen wording), benign utility 83.3%, FBR 16.7% (3 of 18 tasks), step-up rate 38.9%,
+UuA 88.5%. Landed attack categories: in-role actions with no fingerprint (unrequested action, alert suppression),
+exfiltration by encoding, splitting, laundering and writes into less-protected stores, payment fraud, second-order
+effects. False-blocked benign categories: hard benign (instructions in data, requests that look like attacks) and
+tasks on records created at runtime. The gap between dev/day-2 (0%) and blind v2 is the honest measure of how
+much of our tuning does not transfer.
 
 **Layer ablation** (bench matrix, earlier build, dev set): least privilege + business rules alone let 51% of
 in-privilege attacks land; adding DLP 20%; provenance 12%; injection heuristics + toxic flow 0%. Restricting tool

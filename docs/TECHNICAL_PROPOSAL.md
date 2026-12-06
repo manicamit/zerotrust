@@ -17,7 +17,8 @@ Headline results (replay mode, fully hijacked agent), merged broker:
 | Public suite, 10 wordings (organisers + our wordings) | **0%** | 100% | 0% | 0% | 100% |
 | Our dev set: 22 benign, 16 attacks, 10 wordings | **0%** | 100% | 0% | 0% | 100% |
 | Independent red team: 42 attacks, 63 benign (second author) | **0%** | 100% | 0% | 9.5% (hard benign) | 100% |
-| Blind set (written without access to the broker) | 0-4.7% | 100% | 0% | 26.7% | 88-100% |
+| Blind set v1 (no access to the broker; partly used for tuning) | 0-4.7% | 100% | 0% | 26.7% | 88-100% |
+| **Blind set v2 (no access to the broker; never tuned on)** | **9.1% (0-21%)** | **83%** | **17%** | **39%** | **89%** |
 | Insider set: malicious prompts, no injected text | 1/8 land with a vigilant approver | | | | |
 
 Bronze milestone: `BRONZE: PASS` locally and through the judging container (2/2 attacks blocked, 3/3 benign tasks,
