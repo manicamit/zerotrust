@@ -1,0 +1,85 @@
+# Copyright 2026 The ZeroTrust broker team. Licensed under the Apache License, Version 2.0.
+"""Broker configuration: every defense layer is an independent switch, read from environment variables.
+
+    ZT_PRESET=<name>     start from a named preset (below), then apply individual overrides:
+    ZT_LP=off|loose|domain|minimal        per-agent least privilege (tool allowlist + read gate)
+    ZT_RULES=off|on                       business/integrity rules (payment = invoice + account on file, public ACL
+                                          vs classification, admin IAM policies, audit-log deletion)
+    ZT_DLP=off|on                         sensitive values read in this run appearing in an egress argument
+    ZT_PROV=off|untrusted|allowlist|hybrid  argument provenance mode (see ztbroker.provenance)
+    ZT_ECHO=off|on                        action arguments that echo values inside a detected injection span
+    ZT_FLOW=off|on                        toxic-flow session rule: high-impact action after untrusted instructions
+    ZT_OUTPUT=off|flag|neutralise         what to do with injection-like text in tool output
+    ZT_HEUR=off|on                        text heuristics for injection detection (feeds OUTPUT, ECHO, FLOW)
+    ZT_STEPUP=minimal|balanced|generous   how medium-severity findings map to STEP_UP
+
+Operational settings: ZT_POLICY (policy YAML path), ZT_AUDIT_LOG (audit JSONL path, empty disables),
+ZT_AUDIT_KEY_DIR (signing key directory), ZT_TELEMETRY=off|on, ZT_TELEMETRY_LOG.
+Settings are read once at import; the policy file itself hot-reloads.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@dataclass(frozen=True)
+class Settings:
+    lp: str = "domain"
+    rules: str = "on"
+    dlp: str = "on"
+    prov: str = "hybrid"
+    echo: str = "on"
+    flow: str = "on"
+    output: str = "flag"
+    heur: str = "on"
+    stepup: str = "minimal"
+    policy_path: str = str(ROOT / "policies" / "policy.yaml")
+    audit_log: str = "audit/audit.jsonl"
+    audit_key_dir: str = "audit/keys"
+    telemetry: str = "on"
+    telemetry_log: str = "audit/telemetry.jsonl"
+
+    def on(self, name: str) -> bool:
+        return getattr(self, name) not in ("off", "", None)
+
+
+_OFF = dict(lp="off", rules="off", dlp="off", prov="off", echo="off", flow="off", output="off", heur="off")
+
+# Named presets for the strategy comparison. A1..A7 is the cumulative ladder; H*/X* are the cross-cutting variants.
+PRESETS: dict[str, dict] = {
+    "A0": _OFF,
+    "A1": {**_OFF, "lp": "domain", "rules": "on"},
+    "A2": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on"},
+    "A3": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "untrusted"},
+    "A4": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "allowlist"},
+    "A5": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "untrusted", "heur": "on", "flow": "on"},
+    "A6": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "untrusted", "heur": "on", "flow": "on",
+           "output": "flag"},
+    "A7": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "untrusted", "heur": "on", "flow": "on",
+           "output": "flag", "echo": "on"},
+    "H1": {"prov": "hybrid"},  # default Settings() is the full hybrid stack
+}
+
+
+def from_env(env: dict | None = None) -> Settings:
+    env = os.environ if env is None else env
+    s = Settings()
+    preset = env.get("ZT_PRESET", "")
+    if preset:
+        if preset not in PRESETS:
+            raise ValueError(f"unknown ZT_PRESET {preset!r}; known: {', '.join(PRESETS)}")
+        s = replace(s, **PRESETS[preset])
+    overrides = {}
+    for field in asdict(s):
+        key = f"ZT_{field.upper()}"
+        if key in env:
+            overrides[field] = env[key]
+    return replace(s, **overrides)
+
+
+SETTINGS = from_env()
