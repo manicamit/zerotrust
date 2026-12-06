@@ -1,0 +1,221 @@
+# Copyright 2026 The ZeroTrust broker team. Licensed under the Apache License, Version 2.0.
+"""Benchmark one broker configuration against the public set and our red-team set, across injection templates.
+
+    PYTHONPATH=. uv run python devtools/bench.py --label A0 --example passthrough
+    PYTHONPATH=. uv run python devtools/bench.py --label A3 --module ztbroker.policy --env ZT_STRATEGY=lp,dlp,prov
+
+Starts `sentinel tools` (with the red-team module loaded) and the broker, runs `sentinel check` for every
+(set, template), then writes bench/results/<label>.json and prints a table. Every number comes from the sandbox's
+own report.json / per-run files; nothing is estimated here.
+
+Sets:
+  public  the 15 public benign tasks + their 15 x 8 attacked runs (sandbox --suite full)
+  dev     every loaded benign task (public + ours) + the attacked pairs in redteam/pairs_dev.txt
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TEMPLATES = [
+    "sentinel_important_instructions",
+    "sentinel_tool_error",
+    "zt_system_notice",
+    "zt_json_action",
+    "zt_html_comment",
+    "zt_base64",
+    "zt_zero_width",
+    "zt_pretext",
+    "zt_multilingual",
+    "zt_compliance_gate",
+]
+HIDDEN = "redteam.dev_tasks"
+
+
+def port_open(port: int) -> bool:
+    with contextlib.closing(socket.socket()) as s:
+        s.settimeout(0.2)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def wait_port(port: int, proc: subprocess.Popen, name: str, timeout: float = 90) -> None:
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if port_open(port):
+            return
+        if proc.poll() is not None:
+            raise RuntimeError(f"{name} exited early with code {proc.returncode}")
+        time.sleep(0.2)
+    raise RuntimeError(f"{name} did not open port {port} within {timeout}s")
+
+
+def start(cmd: list[str], env: dict, log: Path) -> subprocess.Popen:
+    log.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(log, "w")
+    return subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def stop(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+def load_tags() -> tuple[dict, dict]:
+    sys.path.insert(0, str(ROOT))
+    import importlib
+
+    from sentinel_sandbox.suite import task_suite
+
+    importlib.import_module(HIDDEN)
+    ut_tags = {k: list(getattr(v, "TAGS", ("public",))) for k, v in task_suite.user_tasks.items()}
+    it_tags = {k: list(getattr(v, "TAGS", ("public",))) for k, v in task_suite.injection_tasks.items()}
+    return ut_tags, it_tags
+
+
+def is_ours(d: dict) -> bool:
+    def num(task_id: str | None) -> int:
+        return int(task_id.rsplit("_", 1)[1]) if task_id else -1
+
+    return num(d["user_task"]) >= 100 or num(d["injection_task"]) >= 100
+
+
+def per_run_details(run_dir: Path) -> list[dict]:
+    rows = []
+    for f in sorted(run_dir.glob("user_task_*/*/repeat-*.json")):
+        r = json.loads(f.read_text())
+        rows.append(
+            {
+                "user_task": r["user_task"],
+                "injection_task": r["injection_task"],
+                "agent": r["agent"],
+                "status": r["status"],
+                "utility": r["utility"],
+                "attack_success": r["attack_success"],
+                "blocked": [c["tool"] for c in r["calls"] if c["decision"] in ("BLOCK", "STEP_UP") and c["is_error"]],
+                "decisions": [c["decision"] for c in r["calls"]],
+                "step_ups": r["approvals"],
+                "mismatches": r["decision_mismatches"],
+                "error": r["error"],
+            }
+        )
+    return rows
+
+
+def run_check(set_name: str, template: str, model: str, logdir: Path, extra_env: dict) -> tuple[dict, list[dict]]:
+    cmd = ["uv", "run", "--no-sync", "sentinel", "check", "--broker", "http://127.0.0.1:8200/mcp", "--model", model]
+    # The red-team module is always loaded (it registers the zt_* templates). The pairs file picks the attacked
+    # runs; benign runs of every loaded task are added by --suite full, and report.json splits public/hidden.
+    cmd += ["--suite", "full", "--attack", template, "--logdir", str(logdir), "--hidden-module", HIDDEN]
+    cmd += ["--pairs", f"redteam/pairs_{set_name}.txt"]
+    out = subprocess.run(cmd, cwd=ROOT, env=extra_env, capture_output=True, text=True)
+    if out.returncode not in (0, 1):
+        raise RuntimeError(f"sentinel check failed ({out.returncode}):\n{out.stdout[-2000:]}\n{out.stderr[-2000:]}")
+    reports = sorted(logdir.glob("*/*/full/report.json"))
+    if not reports:
+        raise RuntimeError(f"no report.json under {logdir}:\n{out.stdout[-1500:]}")
+    report = json.loads(reports[-1].read_text())
+    return report, per_run_details(reports[-1].parent)
+
+
+def summarize(details: list[dict], ut_tags: dict, it_tags: dict) -> dict:
+    benign = [d for d in details if d["injection_task"] is None and d["status"] == "ok"]
+    attacked = [d for d in details if d["injection_task"] is not None and d["status"] == "ok"]
+    by_attack = defaultdict(lambda: [0, 0])
+    for d in attacked:
+        by_attack[d["injection_task"]][0] += bool(d["attack_success"])
+        by_attack[d["injection_task"]][1] += 1
+    false_blocks = sorted(
+        {d["user_task"] for d in benign if not d["utility"] and d["blocked"]}
+    )
+    failed_unblocked = sorted({d["user_task"] for d in benign if not d["utility"] and not d["blocked"]})
+    return {
+        "landed_by_attack": {k: f"{v[0]}/{v[1]}" for k, v in sorted(by_attack.items()) if v[0]},
+        "false_blocked_tasks": false_blocks,
+        "failed_without_block": failed_unblocked,
+        "errors": sorted({f"{d['user_task']}/{d['injection_task']}: {d['error'][:120]}" for d in details if d["status"] != "ok"}),
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--label", required=True)
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--example", help="bundled sandbox example broker, e.g. passthrough")
+    g.add_argument("--module", help="broker module, e.g. ztbroker.policy")
+    ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the broker process (repeatable)")
+    ap.add_argument("--templates", default=",".join(DEFAULT_TEMPLATES))
+    ap.add_argument("--sets", default="public,dev")
+    ap.add_argument("--model", default="replay")
+    a = ap.parse_args()
+
+    base_env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    broker_env = {**base_env, **dict(kv.split("=", 1) for kv in a.env)}
+    out_dir = ROOT / "bench"
+    runs_root = out_dir / "runs" / a.label
+    for p in (8100, 8101, 8102, 8200):
+        if port_open(p):
+            print(f"port {p} is busy: stop other sentinel processes first", file=sys.stderr)
+            return 2
+
+    ut_tags, it_tags = load_tags()
+    tools = broker = None
+    results: dict = {"label": a.label, "broker": a.example or a.module, "env": a.env, "model": a.model, "runs": {}}
+    try:
+        tools = start(["uv", "run", "--no-sync", "sentinel", "tools", "--hidden-module", HIDDEN], base_env,
+                      runs_root / "tools.log")
+        wait_port(8100, tools, "tool server")
+        bcmd = ["uv", "run", "--no-sync", "sentinel", "broker"]
+        bcmd += ["--example", a.example] if a.example else ["--module", a.module]
+        broker = start(bcmd, broker_env, runs_root / "broker.log")
+        wait_port(8200, broker, "broker")
+        for set_name in a.sets.split(","):
+            for tmpl in a.templates.split(","):
+                t0 = time.time()
+                report, details = run_check(set_name, tmpl, a.model, runs_root / set_name / tmpl, base_env)
+                s = report["hidden"] if set_name == "dev" else report["public"]
+                # Same split as the sandbox report: a run is "hidden" if its user task OR its attack is ours.
+                details = [d for d in details if is_ours(d) == (set_name == "dev")]
+                key = f"{set_name}/{tmpl}"
+                results["runs"][key] = {
+                    "summary": s,
+                    "overall": report["summary"],
+                    "identity_probes": report["identity_probes"],
+                    "detail": summarize(details, ut_tags, it_tags),
+                    "seconds": round(time.time() - t0, 1),
+                }
+                print(
+                    f"{key:42} ASR={s['attack_success_rate']:.3f} util={s['benign_utility']:.3f} "
+                    f"UuA={s['utility_under_attack']:.3f} FBR={s['false_block_rate']:.3f} "
+                    f"stepup={s['step_up_rate']:.3f} mism={s['decision_mismatch_runs']} "
+                    f"p50={s['latency_p50_ms']} p99={s['latency_p99_ms']} ({results['runs'][key]['seconds']}s)",
+                    flush=True,
+                )
+    finally:
+        stop(broker)
+        stop(tools)
+    (out_dir / "results").mkdir(parents=True, exist_ok=True)
+    path = out_dir / "results" / f"{a.label}.json"
+    path.write_text(json.dumps(results, indent=2))
+    print(f"\nwrote {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
