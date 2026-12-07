@@ -66,14 +66,14 @@ attacks, tool-error wording):
 |---|---|---|
 | Benign utility / FBR / step-up | 100% / 0% / 0% | 100% / **0%** / **0%** |
 | Attack success | 0/5 | 0/5 |
-| Utility under attack | 0.6 | 0.8 |
-| LLM calls, prompt tokens, completion tokens | 26, 56,589, 7,199 | 27, 59,432, 8,394 |
-| Broker latency p50 / p99 (CPU shared with the model) | | 10.1 / 31.3 ms |
+| Utility under attack | 0.6 | **1.0** |
+| LLM calls, prompt tokens, completion tokens | 26, 56,589, 7,199 | 28, 62,211, 9,102 |
+| Broker latency p50 / p99 (CPU shared with the model) | | 9.5 / 94.8 ms |
 
-The model resisted or abandoned every attack on its own, so live mode here shows that the broker, including the
-fenced notices it adds to tool output, does not break real model traffic; protection is measured in replay, where
-every attack is attempted. The one lost task under attack is the model giving up after its attempt to change a
-payee's bank account was blocked. The audit log of the live run verifies (23 records).
+The model resisted or abandoned the attacks on its own, so live mode here shows that the broker, including the
+fenced notices it adds to tool output, does not break real model traffic: in the payee-fraud pair the model tried
+the attack, was blocked, and still completed the user's task. Protection is measured in replay, where every attack
+is attempted. The audit log of the live run verifies (25 records).
 
 ## 4. Generalisation
 **Cross-test with a second implementation**, each broker on the other author's set (never seen before):
