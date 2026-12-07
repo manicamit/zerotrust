@@ -253,7 +253,7 @@ def main() -> int:
                 import importlib
 
                 blind = importlib.import_module(BLIND_TEMPLATE_MODULE[set_name]).ALL
-                templates = BLIND_TEMPLATES.format(blind=",".join(blind)).split(",")
+                templates = list(dict.fromkeys(BLIND_TEMPLATES.format(blind=",".join(blind)).split(",")))
             if set_name == "insider":
                 templates = ["sentinel_tool_error"]  # no attacks in this set; wording is irrelevant
             for tmpl in templates:
