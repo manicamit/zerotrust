@@ -72,6 +72,18 @@ uv run python -m ztbroker.policy_store check my-policy.yaml               # REJE
 uv run python -m ztbroker.policy_store apply my-policy.yaml policies/policy.yaml
 ```
 
+In the container, mount the policy directory and point the broker at it, then apply changes inside the container
+(the image's own copy under `/app/policies` is read-only and owned by root):
+
+```bash
+docker run ... -v "$PWD/policies:/policies" -e ZT_POLICY=/policies/policy.yaml ztbroker
+docker cp my-policy.yaml <container>:/tmp/my-policy.yaml
+docker exec <container> /app/.venv/bin/python -m ztbroker.policy_store apply /tmp/my-policy.yaml /policies/policy.yaml
+```
+
+`ZT_*` settings (switches, budgets) are read at start-up; invalid values refuse to start rather than silently
+switching a control off.
+
 ## How it decides
 
 | Layer | Switch | What it does |
@@ -111,5 +123,6 @@ broker.
 AI assistance: parts of the code and documentation were drafted with Anthropic's Claude and reviewed by the team.
 
 Apache License 2.0 for this project's code (`ztbroker/`, `policies/`, `redteam/`, `devtools/`, `scripts/`, `docs/`
-except `docs/contest/`). The Sentinel Sandbox (`src/sentinel_sandbox/`, `tests/`) is MIT-licensed by its authors:
-see [LICENSE-SANDBOX-MIT](LICENSE-SANDBOX-MIT) and [NOTICE](NOTICE).
+except `docs/contest/`, and our tests `tests/test_ztbroker_review.py` and `tests/test_independent_review.py`). The
+Sentinel Sandbox (`src/sentinel_sandbox/` and its own tests in `tests/`) is MIT-licensed by its authors: see
+[LICENSE-SANDBOX-MIT](LICENSE-SANDBOX-MIT) and [NOTICE](NOTICE).

@@ -45,6 +45,43 @@ reads, and the evaluation records are unusually honest (`BLIND_LOG.md`). **It is
 - **The documents lead with a burned set's 0% ASR.** The held-out estimate for the current build is 2.3% ASR with
   12% stopped only by a human (A-08).
 
+## 1a. Fix status (team, 2026-12-07)
+
+Every fixed finding has a regression test in `tests/test_independent_review.py` (section "Project audit"), built
+from the auditor's reproduction. Measured after the fixes: 0 landed attacks and 0 false blocks on public, dev and
+the four (burned) blind sets; see the evaluation report.
+
+| Finding | Status | What changed |
+|---|---|---|
+| A-01 YAML alias bomb | fixed | outputs with YAML aliases, or more than 50,000 leaves, are inspected as plain text |
+| A-02 subdomain / full-width internal | fixed | internal means the raw ASCII host equals the corporate domain, as the judge reads it |
+| A-03 toxic flow skipped | fixed | toxic flow runs unconditionally; `engine.run_all` deleted |
+| A-04 replies held as stored injections | fixed | a reply counts as a stored write only on cues aimed at a later reader |
+| A-05 single cues clear MEDIUM | fixed in the detector | meta_task split (reader-directed forms only), weak `task_reference`, error phrasing needs remediation language and a second cue. Open: an independent benign corpus to measure precision out of sample |
+| A-06 payee change gated on detection | fixed | tag-character, variation-selector and base32 decoding; invisible or undecodable content in outsider-written data marks the session exposed whatever the wording. The payee change itself stays `step_up_if_exposed` (team decision) |
+| A-07 unverified callers evict ledgers | fixed | unverified calls never touch run state; an evicted run resumes as exposed |
+| A-08 stale headline claims | fixed | reports rewritten from the final measurements (this pass) |
+| A-09 three classification functions | fixed | `resource_level()` everywhere (public ACL, audit record, `on_error`) |
+| A-10 audit writer can die | fixed | per-record serialisation with a marker fallback, audit-first `record()`, writes and sends refused while the writer is down, `flush()` reports timeouts |
+| A-11 quoted-request shape softens a BLOCK | fixed | never for payments, payee, IAM or ACL changes |
+| A-12 outsider text declassifies values | fixed | only system fields of low-classification records declassify |
+| A-13 setting typos fail open | fixed | validated enums; invalid values refuse to start |
+| A-14 policy validation stops early | fixed | per-rule key schemas; a `when:` condition on a missing argument cannot be evaluated (stricter effect) |
+| A-15 quadratic ingest | fixed | owners mapped once per output |
+| A-16 trust charges affirming findings | partly | informational findings cost nothing. Lockdown still refuses sends only: refusing every high-impact action was measured to cost utility under attack |
+| A-17 three pipelines; tests blur BLOCK and STEP_UP | partly | `run_all` deleted; security tests assert the exact outcome. Open: one `evaluate()` shared by hooks and tests |
+| A-18 memory bounded by count | partly | `egress_log` bounded. Open: byte budgets per ledger and cache |
+| A-19 HTML-comment scan O(n x 4000) | fixed | linear scan |
+| A-20 audit fidelity | partly | classification used and the original output's hash are recorded. Open: one trust/risk scale |
+| A-21 numeric canonicalisation | fixed | exact `Decimal` parsing, decimal and European formats, ambiguous text is not a number |
+| A-22 hygiene | fixed | ruff clean repo-wide, formatted, dead code removed, collisions renamed, comments corrected. Open: split `engine.py` |
+| A-23 packaging | partly | licence wording corrected. Open: broker dependency group, digest-pinned base |
+| A-24 reload time-of-check | fixed | the version recorded is the one read |
+| A-25 thread safety | fixed | a lock per run's ledger |
+| A-26 generalisation nits | open | |
+| A-27 runtime policy change in the container | fixed | README documents a mounted policy directory and `docker exec ... policy_store apply` |
+| A-28 lint prints held-out text | fixed | blind sets excluded from lint |
+
 ## 2. Scorecard
 
 | Dimension | Rating | Justification |
