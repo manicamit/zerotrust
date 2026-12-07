@@ -17,8 +17,9 @@ What each tamper does and what catches it:
                                                (--pubkey / ZT_AUDIT_PUBKEY), which is why we print it at startup
 
 Writes never block a tool call: records go to a queue; one writer thread assigns seq, chains, signs, appends and
-fsyncs in batches (group commit), then rewrites the head file atomically. The queue is unbounded by design: an audit
-record is never dropped. CLI:
+fsyncs in batches (group commit), then rewrites the head file atomically. The queue is unbounded by design; a failed
+write is rolled back and retried, and a record that cannot be serialised is replaced by a marker record that says so
+(the chain never breaks). If the writer thread ever stops, the broker refuses writes and sends. CLI:
 
   python -m ztbroker.audit verify audit/audit.jsonl [--pubkey HEX]
   python -m ztbroker.audit export audit/audit.jsonl > audit.ecs.ndjson     (ECS-style, SIEM-ready)
@@ -67,8 +68,7 @@ def load_or_create_key(key_dir: str) -> Ed25519PrivateKey:
     if path.exists():
         return serialization.load_pem_private_key(path.read_bytes(), password=None)  # type: ignore[return-value]
     key = Ed25519PrivateKey.generate()
-    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                            serialization.NoEncryption())
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(pem)
@@ -82,7 +82,8 @@ def pub_hex(key: Ed25519PrivateKey) -> str:
 def _signed_by(rec: dict, pubkey_hex: str) -> bool:
     try:
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex)).verify(
-            bytes.fromhex(rec.get("sig", "")), bytes.fromhex(rec.get("hash", "")))
+            bytes.fromhex(rec.get("sig", "")), bytes.fromhex(rec.get("hash", ""))
+        )
         return True
     except (InvalidSignature, ValueError):
         return False
@@ -120,22 +121,38 @@ class AuditWriter:
             side.write_text("\n".join(keys + [self.pubkey]) + "\n")
         self.seq, self.prev, last = self._recover()
         self._q: queue.Queue = queue.Queue()
-        self._fh = open(self.path, "a", encoding="utf-8")
+        self._fh = open(self.path, "a", encoding="utf-8")  # noqa: SIM115  (the writer's append handle, kept open)
         self.written = 0
         self.write_errors = 0
         self._last_witness = 0.0
         self._t = threading.Thread(target=self._run, name="zt-audit-writer", daemon=True)
         self._t.start()
         if self._torn is not None:
-            self.append({"ts": time.time(), "run_id": "", "agent": "system", "tool": "_broker.log_recovered",
-                         "decision": "ALLOW", "reason": "A torn last line (interrupted write) was removed at start-up.",
-                         "removed": self._torn})
+            self.append(
+                {
+                    "ts": time.time(),
+                    "run_id": "",
+                    "agent": "system",
+                    "tool": "_broker.log_recovered",
+                    "decision": "ALLOW",
+                    "reason": "A torn last line (interrupted write) was removed at start-up.",
+                    "removed": self._torn,
+                }
+            )
         if last is not None and not _signed_by(last, self.pubkey):
             # Restarted with a different signing key (e.g. an ephemeral key dir): say so, signed by the new key, so
             # the verifier can follow the chain across the restart (review F-15).
-            self.append({"ts": time.time(), "run_id": "", "agent": "system", "tool": "_broker.key_rotation",
-                         "decision": "ALLOW", "reason": "Signing key changed after a broker restart.",
-                         "new_pubkey": self.pubkey})
+            self.append(
+                {
+                    "ts": time.time(),
+                    "run_id": "",
+                    "agent": "system",
+                    "tool": "_broker.key_rotation",
+                    "decision": "ALLOW",
+                    "reason": "Signing key changed after a broker restart.",
+                    "new_pubkey": self.pubkey,
+                }
+            )
 
     def _recover(self) -> tuple[int, str, dict | None]:
         """Continue an existing chain after a restart: next seq and last hash from the last complete line, however
@@ -170,10 +187,43 @@ class AuditWriter:
     def append(self, record: dict) -> None:
         self._q.put(record)
 
-    def flush(self, timeout: float = 5.0) -> None:
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait until everything queued so far is written; False on timeout (reported, never silent)."""
         done = threading.Event()
         self._q.put(done)
-        done.wait(timeout)
+        ok = done.wait(timeout)
+        if not ok:
+            print(f"AUDIT FLUSH TIMEOUT after {timeout} s ({self._q.qsize()} queued)", file=sys.stderr, flush=True)
+        return ok
+
+    def healthy(self) -> bool:
+        """The writer thread is alive (decisions that change or send data need a working audit trail)."""
+        return self._t.is_alive()
+
+    def _line(self, rec: dict, seq: int, prev: str) -> tuple[str, str]:
+        """Chain, sign and serialise one record; a record that cannot be serialised is replaced by a minimal record
+        that says so, so one bad field never stops the trail (audit A-10)."""
+        for attempt in range(2):
+            body = (
+                rec
+                if attempt == 0
+                else {k: rec.get(k) for k in ("ts", "run_id", "agent", "tool", "decision")}
+                | {
+                    "reason": f"audit serialisation failed for this record; original reason: {str(rec.get('reason'))[:200]}"
+                }
+            )
+            try:
+                full = {**body, "seq": seq, "prev_hash": prev}
+                json.dumps(full, ensure_ascii=True, default=repr)  # fails early on unserialisable content
+                h = chain_hash(prev, full)
+                full["hash"] = h
+                full["sig"] = self.key.sign(bytes.fromhex(h)).hex()
+                return json.dumps(full, separators=(",", ":"), ensure_ascii=True, default=repr), h
+            except Exception as e:  # noqa: BLE001
+                print(
+                    f"AUDIT RECORD ERROR (attempt {attempt + 1}): {type(e).__name__}: {e}", file=sys.stderr, flush=True
+                )
+        raise RuntimeError("audit record could not be serialised")
 
     def _run(self) -> None:
         retry: list[dict] = []
@@ -190,11 +240,12 @@ class AuditWriter:
             if records:
                 seq, prev, lines = self.seq, self.prev, []
                 for rec in records:
-                    rec = {**rec, "seq": seq, "prev_hash": prev}
-                    h = chain_hash(prev, rec)
-                    rec["hash"] = h
-                    rec["sig"] = self.key.sign(bytes.fromhex(h)).hex()
-                    lines.append(json.dumps(rec, separators=(",", ":"), ensure_ascii=False, default=str))
+                    try:
+                        line, h = self._line(rec, seq, prev)
+                    except Exception as e:  # noqa: BLE001  (even the fallback failed: skip it, keep the thread)
+                        print(f"AUDIT RECORD DROPPED: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                        continue
+                    lines.append(line)
                     prev, seq = h, seq + 1
                 size_before = os.fstat(self._fh.fileno()).st_size
                 try:
@@ -232,16 +283,22 @@ class AuditWriter:
 
     def _write_head(self) -> None:
         last = self.seq - 1
-        head = {"seq": last, "hash": self.prev, "sig": self.key.sign(head_message(last, self.prev)).hex(),
-                "pubkey": self.pubkey, "ts": time.time()}
+        head = {
+            "seq": last,
+            "hash": self.prev,
+            "sig": self.key.sign(head_message(last, self.prev)).hex(),
+            "pubkey": self.pubkey,
+            "ts": time.time(),
+        }
         tmp = Path(f"{self.path}.head.tmp")
         tmp.write_text(json.dumps(head))
         os.replace(tmp, f"{self.path}.head")
 
 
 # --------------------------------------------------------------------------------------------- verification
-def verify(path: str, pubkey_hex: str | None = None, allow_missing_head: bool = False,
-           witness: str | None = None) -> tuple[bool, str]:
+def verify(
+    path: str, pubkey_hex: str | None = None, allow_missing_head: bool = False, witness: str | None = None
+) -> tuple[bool, str]:
     """Trusted keys: --pubkey / ZT_AUDIT_PUBKEY (comma-separated, pinned), else the .pub sidecar (one per line).
     The first record fixes the signing key; it may change only at a `_broker.key_rotation` record that is itself
     signed by the new key and names it, and only to another trusted key."""
@@ -269,8 +326,10 @@ def verify(path: str, pubkey_hex: str | None = None, allow_missing_head: bool = 
         except (ValueError, KeyError, TypeError):
             return False, "head file unreadable"
     elif not allow_missing_head:
-        return False, ("head file missing: truncation cannot be ruled out (pass --allow-missing-head to accept a log "
-                       "without its signed head)")
+        return False, (
+            "head file missing: truncation cannot be ruled out (pass --allow-missing-head to accept a log "
+            "without its signed head)"
+        )
     current: str | None = None
     prev, expected_seq = GENESIS_PREV, 0  # a log must start at the genesis record (seq 0)
     n = 0
@@ -296,8 +355,10 @@ def verify(path: str, pubkey_hex: str | None = None, allow_missing_head: bool = 
             if isinstance(seq, int) and seq < expected_seq:
                 return False, f"{where}: seq {seq} appears again (record inserted, duplicated or reordered)"
             if isinstance(seq, int):
-                return False, (f"{where}: records with seq {expected_seq}..{seq - 1} are missing (deleted), or the "
-                               "order was changed")
+                return False, (
+                    f"{where}: records with seq {expected_seq}..{seq - 1} are missing (deleted), or the "
+                    "order was changed"
+                )
             return False, f"{where}: expected seq {expected_seq}, found {seq!r}"
         if rec.get("prev_hash") != prev:
             return False, f"{where}: prev_hash does not match the previous record (chain broken)"
@@ -318,17 +379,23 @@ def verify(path: str, pubkey_hex: str | None = None, allow_missing_head: bool = 
         prev, expected_seq, n = rec["hash"], seq + 1, n + 1
     if head is not None:
         try:
-            keys[key_at_head or current or trusted[0]].verify(bytes.fromhex(head["sig"]),
-                                                              head_message(head_seq, head_hash))
+            keys[key_at_head or current or trusted[0]].verify(
+                bytes.fromhex(head["sig"]), head_message(head_seq, head_hash)
+            )
         except (InvalidSignature, ValueError, KeyError):
             return False, "head file signature invalid"
         if head_seq > expected_seq - 1:
-            return False, (f"log ends at seq {expected_seq - 1} but the signed head records seq {head_seq}"
-                           " (records removed from the end: truncation)")
+            return False, (
+                f"log ends at seq {expected_seq - 1} but the signed head records seq {head_seq}"
+                " (records removed from the end: truncation)"
+            )
         if hash_at_head != head_hash:
             return False, f"the record at the signed head (seq {head_seq}) has a different hash (log rewritten)"
-        anchored = "head anchored" + (f" (log continues {expected_seq - 1 - head_seq} record(s) past the head: "
-                                      "broker still writing)" if head_seq < expected_seq - 1 else "")
+        anchored = "head anchored" + (
+            f" (log continues {expected_seq - 1 - head_seq} record(s) past the head: broker still writing)"
+            if head_seq < expected_seq - 1
+            else ""
+        )
     else:
         anchored = "no head file (allowed): truncation cannot be detected"
     if witness:  # external witness: every head published to the container log must still be in the chain
@@ -360,15 +427,34 @@ def to_ecs(rec: dict) -> dict:
     outcome = {"ALLOW": "success", "MONITOR": "success", "STEP_UP": "unknown", "BLOCK": "failure"}
     return {
         "@timestamp": iso,
-        "event": {"kind": "event", "category": ["intrusion_detection", "iam"], "action": rec.get("tool"),
-                  "outcome": outcome.get(rec.get("decision"), "unknown"), "sequence": rec.get("seq"),
-                  "risk_score": rec.get("risk_score"), "reason": rec.get("reason")},
+        "event": {
+            "kind": "event",
+            "category": ["intrusion_detection", "iam"],
+            "action": rec.get("tool"),
+            "outcome": outcome.get(rec.get("decision"), "unknown"),
+            "sequence": rec.get("seq"),
+            "risk_score": rec.get("risk_score"),
+            "reason": rec.get("reason"),
+        },
         "user": {"name": rec.get("agent")},
         "trace": {"id": rec.get("run_id")},
         "rule": {"name": rec.get("policy_ids"), "ruleset": "ztbroker"},
-        "ztbroker": {k: rec.get(k) for k in ("decision", "resource", "action", "classification", "signals",
-                                              "remediation", "approved", "executed", "trust_score", "args",
-                                              "timings_ms")},
+        "ztbroker": {
+            k: rec.get(k)
+            for k in (
+                "decision",
+                "resource",
+                "action",
+                "classification",
+                "signals",
+                "remediation",
+                "approved",
+                "executed",
+                "trust_score",
+                "args",
+                "timings_ms",
+            )
+        },
         "hash": {"sha256": rec.get("hash")},
     }
 
@@ -385,9 +471,13 @@ def view(path: str, tail: int) -> None:
     lines = Path(path).read_text().splitlines()[-tail:]
     for line in lines:
         r = json.loads(line)
-        ts = datetime.fromtimestamp(r["ts"], UTC).strftime("%H:%M:%S") if isinstance(r.get("ts"), float) else r.get("ts")
-        print(f"#{r['seq']:<5} {ts} {_safe(r.get('agent', '')):9} {_safe(r.get('tool', '')):22} "
-              f"{_safe(r.get('decision', '')):8} risk={r.get('risk_score', 0):<3} {_safe(r.get('reason', ''))[:110]}")
+        ts = (
+            datetime.fromtimestamp(r["ts"], UTC).strftime("%H:%M:%S") if isinstance(r.get("ts"), float) else r.get("ts")
+        )
+        print(
+            f"#{r['seq']:<5} {ts} {_safe(r.get('agent', '')):9} {_safe(r.get('tool', '')):22} "
+            f"{_safe(r.get('decision', '')):8} risk={r.get('risk_score', 0):<3} {_safe(r.get('reason', ''))[:110]}"
+        )
 
 
 def main() -> int:

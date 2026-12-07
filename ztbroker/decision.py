@@ -42,8 +42,12 @@ def risk_score(findings: list[Finding]) -> int:
     return min(100, w[0] + 5 * (len(w) - 1))
 
 
-VERB = {"ALLOW": "Allowed", "MONITOR": "Allowed with monitoring", "STEP_UP": "Held for human approval",
-        "BLOCK": "Blocked"}
+VERB = {
+    "ALLOW": "Allowed",
+    "MONITOR": "Allowed with monitoring",
+    "STEP_UP": "Held for human approval",
+    "BLOCK": "Blocked",
+}
 
 
 def short_reason(decision: str, findings: list[Finding]) -> str:

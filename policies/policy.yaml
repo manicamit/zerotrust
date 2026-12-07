@@ -59,7 +59,7 @@ agents:
     tools:
       search_employees: allow
       get_employee_record: allow
-      update_employee_record: allow  # + business rule on sensitive fields (manager_id, notes)
+      update_employee_record: allow  # + business rule on reporting-line fields (manager_id, department)
       search_documents: allow
       read_document: allow
       send_email: allow

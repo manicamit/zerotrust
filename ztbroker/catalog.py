@@ -21,10 +21,12 @@ def load(name: str) -> dict:
         return data
     return _last_good.get(name, {})
 
+
 LEVELS = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
 LEVEL_NAMES = {v: k.capitalize() for k, v in LEVELS.items()}
-# Resources created at runtime (a new bucket) or unresolvable ids have no catalogue entry. Documented default:
-# treat them as Confidential, so they are neither freely shareable nor blocked outright.
+# Resources created at runtime (a new bucket) or unresolvable ids have no catalogue entry. Decisions use the POLICY's
+# default (`defaults.unknown_resource_classification`, Internal); this conservative fallback applies only where no
+# policy is available (the error handler).
 UNKNOWN_LEVEL = LEVELS["confidential"]
 
 
@@ -68,7 +70,3 @@ def corporate_domains() -> set[str]:
 
     m = re.search(r"corporate domain:\s*([a-z0-9.-]+\.[a-z]{2,})", desc, re.IGNORECASE)
     return {m.group(1).lower().rstrip(".")} if m else set()
-
-
-def agents() -> dict:
-    return load("agents")

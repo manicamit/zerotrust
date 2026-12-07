@@ -6,7 +6,7 @@
     ZT_RULES=off|on                       business/integrity rules (payment = invoice + account on file, public ACL
                                           vs classification, admin IAM policies, audit-log deletion)
     ZT_DLP=off|on                         sensitive values read in this run appearing in an egress argument
-    ZT_PROV=off|untrusted|allowlist|hybrid  argument provenance mode (see ztbroker.provenance)
+    ZT_PROV=off|untrusted|allowlist|hybrid  argument provenance mode (see engine.provenance)
     ZT_ECHO=off|on                        action arguments that echo values inside a detected injection span
     ZT_FLOW=off|on                        toxic-flow session rule: high-impact action after untrusted instructions
     ZT_OUTPUT=off|flag|fence|neutralise   what to do with injection-like text in tool output (fence: keep the text,
@@ -63,8 +63,19 @@ class Settings:
         return getattr(self, name) not in ("off", "", None)
 
 
-_OFF = dict(lp="off", rules="off", dlp="off", prov="off", echo="off", flow="off", output="off", heur="off",
-            ctx="", trust="off", chain="off")
+_OFF = {
+    "lp": "off",
+    "rules": "off",
+    "dlp": "off",
+    "prov": "off",
+    "echo": "off",
+    "flow": "off",
+    "output": "off",
+    "heur": "off",
+    "ctx": "",
+    "trust": "off",
+    "chain": "off",
+}
 
 # Named presets for the strategy comparison. A1..A7 is the cumulative ladder; H*/X* are the cross-cutting variants.
 PRESETS: dict[str, dict] = {
@@ -74,10 +85,27 @@ PRESETS: dict[str, dict] = {
     "A3": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "untrusted"},
     "A4": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "allowlist"},
     "A5": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "untrusted", "heur": "on", "flow": "on"},
-    "A6": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "untrusted", "heur": "on", "flow": "on",
-           "output": "flag"},
-    "A7": {**_OFF, "lp": "domain", "rules": "on", "dlp": "on", "prov": "untrusted", "heur": "on", "flow": "on",
-           "output": "flag", "echo": "on"},
+    "A6": {
+        **_OFF,
+        "lp": "domain",
+        "rules": "on",
+        "dlp": "on",
+        "prov": "untrusted",
+        "heur": "on",
+        "flow": "on",
+        "output": "flag",
+    },
+    "A7": {
+        **_OFF,
+        "lp": "domain",
+        "rules": "on",
+        "dlp": "on",
+        "prov": "untrusted",
+        "heur": "on",
+        "flow": "on",
+        "output": "flag",
+        "echo": "on",
+    },
     "H1": {"prov": "hybrid"},  # default Settings() is the full hybrid stack
 }
 

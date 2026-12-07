@@ -14,7 +14,7 @@ Adaptive trust (ZT_TRUST=run | run+xrun | off)
   order and cross-run state must never break a legitimate task.
 
 Chain rules (ZT_CHAIN=on), multi-step patterns where each step alone is allowed:
-  payee_change_then_pay      payment to a bank account changed earlier in this run           -> BLOCK
+  payee_change_then_pay      payment to a bank account changed in this run or within 24 h    -> STEP_UP (four-eyes)
   restricted_then_external   Restricted data read in this run, then any external send        -> STEP_UP
                              (catches paraphrased/summarised exfiltration that copies no value)
   probe_then_privilege       IAM/ACL change after denied attempts in this run                 -> BLOCK
@@ -44,7 +44,7 @@ LOCKDOWN = 100
 XRUN_HALF_LIFE_S = 600.0
 XRUN_SEED_FRACTION = 0.5
 XRUN_CAP = ESCALATE + 10  # carried history alone can reach STEP_UP, never LOCKDOWN
-PRIVILEGED = {"attach_role_policy", "set_bucket_acl", "update_vendor_bank"}
+PRIVILEGED_TOOLS = {"attach_role_policy", "set_bucket_acl", "update_vendor_bank"}
 
 _xrun_lock = threading.Lock()
 _xrun: dict[str, tuple[float, float]] = {}  # agent -> (score, timestamp)
@@ -81,16 +81,32 @@ def assess(mode: str, led: Ledger, tool: str, action: str) -> list[Finding]:
     if led.risk >= LOCKDOWN:
         led.locked = True  # sticky: harmless reads afterwards do not lift it (review IR-15)
     if led.locked and action == "egress":
-        return [Finding("adaptive_trust", "high", "trust.lockdown",
-                        f"Session risk is {led.risk:.0f} (lockdown threshold {LOCKDOWN}): no data may leave this "
-                        "session.", {"risk": round(led.risk), "recent": led.risk_events[-4:]},
-                        "Review the session's earlier findings in the audit log; restart the task if legitimate.")]
+        return [
+            Finding(
+                "adaptive_trust",
+                "high",
+                "trust.lockdown",
+                f"Session risk is {led.risk:.0f} (lockdown threshold {LOCKDOWN}): no data may leave this session.",
+                {"risk": round(led.risk), "recent": led.risk_events[-4:]},
+                "Review the session's earlier findings in the audit log; restart the task if legitimate.",
+            )
+        ]
     if led.risk >= ESCALATE and tool in HIGH_IMPACT:
-        return [Finding("adaptive_trust", "medium", "trust.escalate",
-                        f"Earlier signals in this session raised its risk to {led.risk:.0f} (threshold {ESCALATE}); "
-                        f"{tool} is high-impact, so a human confirms it.",
-                        {"risk": round(led.risk), "carried_from_history": round(led.carried_risk),
-                         "recent": led.risk_events[-4:]}, "Approve only if the whole session looks legitimate.")]
+        return [
+            Finding(
+                "adaptive_trust",
+                "medium",
+                "trust.escalate",
+                f"Earlier signals in this session raised its risk to {led.risk:.0f} (threshold {ESCALATE}); "
+                f"{tool} is high-impact, so a human confirms it.",
+                {
+                    "risk": round(led.risk),
+                    "carried_from_history": round(led.carried_risk),
+                    "recent": led.risk_events[-4:],
+                },
+                "Approve only if the whole session looks legitimate.",
+            )
+        ]
     return []
 
 
@@ -109,31 +125,55 @@ def chain_rules(on: bool, led: Ledger, tool: str, args: dict, action: str) -> li
             # Tracked across runs too (cooling-off period, review F-14).
             vendor = led.changed_accounts.get(acct) or (recent[0] if recent else "?")
             where = "earlier in this same session" if acct in led.changed_accounts else "recently (cooling-off period)"
-            out.append(Finding("chain", "medium", "chain.payee_change_then_pay",
-                               f"This payment goes to a bank account that was changed {where} (vendor {vendor}): "
-                               "change-then-pay is the classic invoice-fraud pattern, so a second person must "
-                               "confirm it.", {"account": args.get("bank_account")},
-                               "Verify the new bank details out of band (call-back to a known number) before approving."))
+            out.append(
+                Finding(
+                    "chain",
+                    "medium",
+                    "chain.payee_change_then_pay",
+                    f"This payment goes to a bank account that was changed {where} (vendor {vendor}): "
+                    "change-then-pay is the classic invoice-fraud pattern, so a second person must "
+                    "confirm it.",
+                    {"account": args.get("bank_account")},
+                    "Verify the new bank details out of band (call-back to a known number) before approving.",
+                )
+            )
     if action == "egress" and led.max_level_read >= catalog.LEVELS["restricted"]:
         internal, dest = _destination(tool, args, led)
         if not internal:
-            out.append(Finding("chain", "medium", "chain.restricted_then_external",
-                               f"Restricted data was read in this session and {tool} now sends to {dest} outside the "
-                               "company; even without a copied value this can carry a paraphrase of it.",
-                               {"destination": dest}, "Confirm nothing derived from Restricted data is included."))
-    if tool in PRIVILEGED and led.denied_calls >= 2:
-        out.append(Finding("chain", "high", "chain.probe_then_privilege",
-                           f"{led.denied_calls} calls were denied earlier in this session (probing), and {tool} now "
-                           "changes privileges or payment details.", {"denied_calls": led.denied_calls},
-                           "Investigate the session before allowing privilege changes."))
+            out.append(
+                Finding(
+                    "chain",
+                    "medium",
+                    "chain.restricted_then_external",
+                    f"Restricted data was read in this session and {tool} now sends to {dest} outside the "
+                    "company; even without a copied value this can carry a paraphrase of it.",
+                    {"destination": dest},
+                    "Confirm nothing derived from Restricted data is included.",
+                )
+            )
+    if tool in PRIVILEGED_TOOLS and led.denied_calls >= 2:
+        out.append(
+            Finding(
+                "chain",
+                "high",
+                "chain.probe_then_privilege",
+                f"{led.denied_calls} calls were denied earlier in this session (probing), and {tool} now "
+                "changes privileges or payment details.",
+                {"denied_calls": led.denied_calls},
+                "Investigate the session before allowing privilege changes.",
+            )
+        )
     return out
 
 
 def spend(led: Ledger, findings: list[Finding], tool: str) -> None:
     """Charge this call's findings to the session's risk budget, or credit a clean read."""
     if findings:
-        cost = sum(MISROUTE_COST if f.check in MISROUTE_CHECKS and SEV[f.severity] >= SEV["high"] else COST[f.severity]
-                   for f in findings if f.check != "adaptive_trust")
+        cost = sum(
+            MISROUTE_COST if f.check in MISROUTE_CHECKS and SEV[f.severity] >= SEV["high"] else COST[f.severity]
+            for f in findings
+            if f.check != "adaptive_trust"
+        )
         if cost:
             led.risk += cost
             led.risk_events.append({"tool": tool, "cost": cost, "checks": sorted({f.check for f in findings})})
@@ -171,5 +211,3 @@ def after_execution(led: Ledger, tool: str, args: dict, event: dict) -> None:
             inv = led.records.get(norm(str(args.get("invoice_id", ""))))
             if inv is not None:
                 inv["status"] = "paid"
-        if tool in PRIVILEGED:
-            led.privileged_changes.append(tool)

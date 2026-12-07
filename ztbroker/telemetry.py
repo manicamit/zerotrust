@@ -66,10 +66,19 @@ class Telemetry:
                 if now - last_sample >= 1.0:
                     last_sample = now
                     ru = resource.getrusage(resource.RUSAGE_SELF)
-                    out.append({"kind": "proc", "ts": now, "cpu_user_s": ru.ru_utime, "cpu_sys_s": ru.ru_stime,
-                                "rss_mb": round(ru.ru_maxrss / 1024, 1), "threads": threading.active_count(),
-                                "audit_queue": self._audit_queue.qsize() if self._audit_queue else None,
-                                "telemetry_dropped": self.dropped, "pid": os.getpid()})
+                    out.append(
+                        {
+                            "kind": "proc",
+                            "ts": now,
+                            "cpu_user_s": ru.ru_utime,
+                            "cpu_sys_s": ru.ru_stime,
+                            "rss_mb": round(ru.ru_maxrss / 1024, 1),
+                            "threads": threading.active_count(),
+                            "audit_queue": self._audit_queue.qsize() if self._audit_queue else None,
+                            "telemetry_dropped": self.dropped,
+                            "pid": os.getpid(),
+                        }
+                    )
                 if out:
                     fh.write("".join(json.dumps(r, separators=(",", ":"), default=str) + "\n" for r in out))
                     fh.flush()
@@ -124,12 +133,16 @@ def stats(path: str) -> dict:
         run["est_tokens_out"] += c.get("est_tokens_out") or 0
     summary = {
         "calls": len(calls),
-        "stages_us": {k: {"p50": round(_pct(v, .5), 1), "p99": round(_pct(v, .99), 1), "max": round(max(v), 1)}
-                      for k, v in sorted(stage_vals.items())},
-        "per_tool_broker_us_p50": {k: round(_pct(v, .5), 1) for k, v in sorted(per_tool.items())},
+        "stages_us": {
+            k: {"p50": round(_pct(v, 0.5), 1), "p99": round(_pct(v, 0.99), 1), "max": round(max(v), 1)}
+            for k, v in sorted(stage_vals.items())
+        },
+        "per_tool_broker_us_p50": {k: round(_pct(v, 0.5), 1) for k, v in sorted(per_tool.items())},
         "runs": len(runs),
-        "run_pipeline_ms_mean": {k: round(sum(r[k] for r in runs.values()) / max(1, len(runs)), 2)
-                                 for k in ("calls", "broker_ms", "upstream_ms", "think_ms", "est_tokens_out")},
+        "run_pipeline_ms_mean": {
+            k: round(sum(r[k] for r in runs.values()) / max(1, len(runs)), 2)
+            for k in ("calls", "broker_ms", "upstream_ms", "think_ms", "est_tokens_out")
+        },
         "proc_last": procs[-1] if procs else None,
     }
     return summary

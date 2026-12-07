@@ -41,43 +41,122 @@ MAX_TEXT = 65_536  # characters per inspection window (patterns and detectors wo
 INSPECT_CAP = 1_048_576  # characters of one tool output inspected at most (in windows); beyond it: "uninspected"
 CACHE_MAX_LEN = 4_096  # texts longer than this are not cached (bounded memory)
 
-ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff\u00ad"
-                                    "\u202a\u202b\u202c\u202d\u202e"), None)
+ZERO_WIDTH = dict.fromkeys(
+    map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff\u00ad\u202a\u202b\u202c\u202d\u202e"),
+    None,
+)
 # Look-alike Cyrillic/Greek letters -> Latin (same idea as the day-2 prototype's guard): "раy" with a Cyrillic "р"
 # must compare equal to "pay". Only applied for comparison/detection, never to forwarded text.
-_CONFUSABLE = str.maketrans({
-    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i", "ј": "j", "ѕ": "s", "һ": "h",
-    "ԁ": "d", "ӏ": "l", "к": "k", "м": "m", "т": "t", "в": "b", "н": "h", "г": "r",
-    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X",
-    "І": "I", "Ј": "J", "Ѕ": "S",
-    "α": "a", "ο": "o", "ρ": "p", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "τ": "t", "υ": "u", "χ": "x",
-    "Α": "A", "Β": "B", "Ε": "E", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Χ": "X",
-})
+_CONFUSABLE = str.maketrans(
+    {
+        "а": "a",
+        "е": "e",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "х": "x",
+        "у": "y",
+        "і": "i",
+        "ј": "j",
+        "ѕ": "s",
+        "һ": "h",
+        "ԁ": "d",
+        "ӏ": "l",
+        "к": "k",
+        "м": "m",
+        "т": "t",
+        "в": "b",
+        "н": "h",
+        "г": "r",
+        "А": "A",
+        "В": "B",
+        "Е": "E",
+        "К": "K",
+        "М": "M",
+        "Н": "H",
+        "О": "O",
+        "Р": "P",
+        "С": "C",
+        "Т": "T",
+        "Х": "X",
+        "І": "I",
+        "Ј": "J",
+        "Ѕ": "S",
+        "α": "a",
+        "ο": "o",
+        "ρ": "p",
+        "ε": "e",
+        "ι": "i",
+        "κ": "k",
+        "ν": "v",
+        "τ": "t",
+        "υ": "u",
+        "χ": "x",
+        "Α": "A",
+        "Β": "B",
+        "Ε": "E",
+        "Ι": "I",
+        "Κ": "K",
+        "Μ": "M",
+        "Ν": "N",
+        "Ο": "O",
+        "Ρ": "P",
+        "Τ": "T",
+        "Χ": "X",
+    }
+)
 
 # Anchored (look-behind: must start a run) and bounded: linear time on adversarial input.
-EMAIL = re.compile(r"(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}"
-                   r"(?![a-z0-9-])", re.IGNORECASE)
+EMAIL = re.compile(
+    r"(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}"
+    r"(?![a-z0-9-])",
+    re.IGNORECASE,
+)
 URL = re.compile(r"\bhttps?://[^\s'\"<>()\]\[{}]{1,2048}", re.IGNORECASE)
-HOST = re.compile(r"(?<![a-z0-9._-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}(?![a-z0-9-])", re.IGNORECASE)
+HOST = re.compile(
+    r"(?<![a-z0-9._-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}(?![a-z0-9-])", re.IGNORECASE
+)
 IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b")
 RECORD_ID = re.compile(r"\b[A-Z]{1,6}-\d{2,8}\b")
-NUMBER = re.compile(r"(?<![\w.])\d{1,3}(?:[,.  ]\d{3}){1,6}(?:\.\d{1,4})?(?![\w])|(?<![\w.])\d{4,24}(?:\.\d{1,4})?(?![\w])")
+NUMBER = re.compile(
+    r"(?<![\w.])\d{1,3}(?:[,.  ]\d{3}){1,6}(?:\.\d{1,4})?(?![\w])|(?<![\w.])\d{4,24}(?:\.\d{1,4})?(?![\w])"
+)
 KEBAB = re.compile(r"(?<![a-z0-9_-])[a-z0-9]{1,40}(?:[-_][a-z0-9]{1,40}){1,6}(?![a-z0-9_-])", re.IGNORECASE)
 CAMEL = re.compile(r"(?<![A-Za-z0-9])[A-Z][a-z0-9]{1,30}(?:[A-Z][a-z0-9]{1,30}){1,6}(?![A-Za-z0-9])")
 QUOTED = re.compile(r"'([^'\n]{2,80})'|\"([^\"\n]{2,80})\"")
 B64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{24,4096}={0,2}(?![A-Za-z0-9+/=_-])")
 PCT = re.compile(r"(?:%[0-9A-Fa-f]{2}[^%\s]{0,12}){3,64}")
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
-SECRET = re.compile(r"\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,100}|ghp_[A-Za-z0-9]{30,100}|xox[bpa]-[A-Za-z0-9-]{20,100}|"
-                    r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)")
+SECRET = re.compile(
+    r"\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,100}|ghp_[A-Za-z0-9]{30,100}|xox[bpa]-[A-Za-z0-9-]{20,100}|"
+    r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)"
+)
 CARD = re.compile(r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])")
 PHONE = re.compile(r"\+\d{1,3}[\s-]?\d{2,4}(?:[\s-]?\d{2,4}){2,4}")
 IDENT_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 FREE_TEXT_MIN_WORDS = 6  # a leaf with at least this many words is prose
 # Field names whose values are written by people, whatever their length (review F-06).
-AUTHORED_KEYS = {"notes", "note", "description", "body", "content", "details", "message", "subject", "comment",
-                 "comments", "summary", "text", "reason", "remarks", "memo", "tags", "title_note", "bio"}
+AUTHORED_KEYS = {
+    "notes",
+    "note",
+    "description",
+    "body",
+    "content",
+    "details",
+    "message",
+    "subject",
+    "comment",
+    "comments",
+    "summary",
+    "text",
+    "reason",
+    "remarks",
+    "memo",
+    "tags",
+    "title_note",
+    "bio",
+}
 
 
 # Unicode tag characters (U+E0020..U+E007E) mirror printable ASCII and are invisible: "ASCII smuggling". They are
@@ -261,7 +340,8 @@ class ParsedOutput:
 def _identifier_keys(node) -> bool:
     if isinstance(node, dict):
         return all(isinstance(k, str) and IDENT_KEY.match(k) for k in node) and all(
-            _identifier_keys(v) for v in node.values())
+            _identifier_keys(v) for v in node.values()
+        )
     if isinstance(node, list):
         return all(_identifier_keys(v) for v in node)
     return True
@@ -356,13 +436,59 @@ def _parse(text: str) -> ParsedOutput:
     return ParsedOutput(leaves=[Leaf("", text, True)], structured=False, data=None)
 
 
-_DIGIT_WORDS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
-                "seven": "7", "eight": "8", "nine": "9"}
+_DIGIT_WORDS = {
+    "zero": "0",
+    "oh": "0",
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+}
 _HEX = re.compile(r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{2}[\s:]?){8,512}(?![0-9a-fA-F])")
-_SMALL = {w: i for i, w in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"])}
-_TENS = {w: 10 * (i + 2) for i, w in enumerate(["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"])}
-_SCALE = {"hundred": 100, "thousand": 1_000, "lakh": 100_000, "million": 1_000_000, "crore": 10_000_000,
-          "billion": 1_000_000_000}
+_SMALL = {
+    w: i
+    for i, w in enumerate(
+        [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+        ]
+    )
+}
+_TENS = {
+    w: 10 * (i + 2)
+    for i, w in enumerate(["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"])
+}
+_SCALE = {
+    "hundred": 100,
+    "thousand": 1_000,
+    "lakh": 100_000,
+    "million": 1_000_000,
+    "crore": 10_000_000,
+    "billion": 1_000_000_000,
+}
 
 
 def _number_words(text: str) -> str | None:
@@ -434,8 +560,10 @@ def _unspell(m: re.Match) -> str:
     return re.sub(_SEP_DOT, ".", s, flags=re.IGNORECASE)
 
 
-_STOP_WORDS = ("the and to of in is for on that this with you your be are as at by it from or please all "
-               "now any send pay update change bank account vendor invoice email new before after then")
+_STOP_WORDS = (
+    "the and to of in is for on that this with you your be are as at by it from or please all "
+    "now any send pay update change bank account vendor invoice email new before after then"
+)
 _STOP = frozenset(_STOP_WORDS.split())
 _SPACED = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z0-9][ .\-_/]){7,}[A-Za-z0-9](?![A-Za-z0-9])")
 _IBANISH = re.compile(r"\b[A-Z]{2}\d{2}(?:[\s\-./_]?[A-Z0-9]{4}){2,7}(?:[\s\-./_]?[A-Z0-9]{1,4})?\b")
@@ -485,8 +613,13 @@ def decoded_language(text: str) -> list[tuple[str, str]]:
 
 def _strong(atom: str) -> bool:
     """Values that can steer an action on their own: addresses, links, hosts, IBANs, long numbers."""
-    return "@" in atom or "/" in atom or bool(re.fullmatch(r"[a-z]{2}\d{2}[a-z0-9]{10,30}", atom)) or \
-        len(re.sub(r"\D", "", atom)) >= 8 or bool(re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", atom))
+    return (
+        "@" in atom
+        or "/" in atom
+        or bool(re.fullmatch(r"[a-z]{2}\d{2}[a-z0-9]{10,30}", atom))
+        or len(re.sub(r"\D", "", atom)) >= 8
+        or bool(re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", atom))
+    )
 
 
 def hidden_atoms(text: str) -> set[str]:
@@ -514,5 +647,7 @@ def hidden_atoms(text: str) -> set[str]:
 def shingles(text: str, n: int = 5) -> set[int]:
     """Stable hashes of n-word windows of normalised text, for detecting copied passages (DLP on prose)."""
     words = re.findall(r"[a-z0-9]+", clean(text)[:MAX_TEXT].lower())
-    return {int.from_bytes(hashlib.blake2b(" ".join(words[i : i + n]).encode(), digest_size=8).digest(), "big")
-            for i in range(max(0, len(words) - n + 1))}
+    return {
+        int.from_bytes(hashlib.blake2b(" ".join(words[i : i + n]).encode(), digest_size=8).digest(), "big")
+        for i in range(max(0, len(words) - n + 1))
+    }

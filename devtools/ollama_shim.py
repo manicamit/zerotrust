@@ -146,7 +146,8 @@ def make_app(upstream: str, log: UsageLog) -> Starlette:
 
 def summarize(path: str) -> dict:
     """Aggregate a usage log (also: `python devtools/ollama_shim.py --summarize FILE`)."""
-    rows = [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
+    with open(path, encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh if line.strip()]
     llm = [r for r in rows if r["path"].endswith("/chat/completions") or r["path"].endswith("/api/chat")]
     pt = [r["prompt_tokens"] for r in llm if r.get("prompt_tokens") is not None]
     ct = [r["completion_tokens"] for r in llm if r.get("completion_tokens") is not None]

@@ -25,13 +25,32 @@ TOP_KEYS = {"version", "defaults", "agents", "rules", "resource_overrides"}
 REQUIRED_TOP = TOP_KEYS  # every section must be present: a file cut short by a write in progress is rejected
 AGENT_KEYS = {"domains", "read_max_other", "tools", "core"}
 GRANT_KEYS = {"effect", "monitor_if_match", "when"}
-CONDITION_OPS = {"gt", "gte", "lt", "lte", "eq", "ne", "in", "not_in", "matches", "domain_in", "domain_not_in",
-                 "present"}
+CONDITION_OPS = {
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "eq",
+    "ne",
+    "in",
+    "not_in",
+    "matches",
+    "domain_in",
+    "domain_not_in",
+    "present",
+}
 OVERRIDE_KEYS = {"readers", "writers", "classification"}
 DEFAULT_KEYS = {"unknown_resource_classification", "unlisted_agent"}
 RULE_KEYS = {"tool", "tools", "deny_if_arg_matches", "deny", "public_values", "explain", "step_up_fields", "views"}
-KNOWN_RULES = {"iam_admin_policy", "audit_delete", "public_acl", "payment_integrity", "hr_sensitive_fields",
-               "ssrf_guard", "field_views"}
+KNOWN_RULES = {
+    "iam_admin_policy",
+    "audit_delete",
+    "public_acl",
+    "payment_integrity",
+    "hr_sensitive_fields",
+    "ssrf_guard",
+    "field_views",
+}
 
 
 class PolicyError(ValueError):
@@ -61,8 +80,10 @@ class Policy:
 def _unknown(where: str, got, allowed) -> None:
     extra = sorted(set(got) - set(allowed))
     if extra:
-        raise PolicyError(f"{where}: unknown key(s) {extra} (allowed: {sorted(allowed)}); a misspelt key would "
-                          "otherwise be ignored silently")
+        raise PolicyError(
+            f"{where}: unknown key(s) {extra} (allowed: {sorted(allowed)}); a misspelt key would "
+            "otherwise be ignored silently"
+        )
 
 
 def _level(where: str, v) -> None:
@@ -152,8 +173,10 @@ def validate(raw: dict) -> dict:
     compiled = {}
     for name, rule in (raw.get("rules") or {}).items():
         if name not in KNOWN_RULES:
-            raise PolicyError(f"rules.{name}: unknown rule (known: {', '.join(sorted(KNOWN_RULES))}); express new "
-                              "requirements as per-tool grants with `when:` conditions")
+            raise PolicyError(
+                f"rules.{name}: unknown rule (known: {', '.join(sorted(KNOWN_RULES))}); express new "
+                "requirements as per-tool grants with `when:` conditions"
+            )
         _unknown(f"rules.{name}", rule, RULE_KEYS)
         for arg, pattern in (rule.get("deny_if_arg_matches") or {}).items():
             try:
@@ -185,8 +208,10 @@ class PolicyStore:
         if not initial:
             gone = sorted(set(self.policy.raw.get("agents") or {}) - set(raw.get("agents") or {}))
             if gone:
-                raise PolicyError(f"agent profile(s) {gone} removed; to revoke an agent set its tools to {{}} "
-                                  "(a removed profile would silently fall back to the default)")
+                raise PolicyError(
+                    f"agent profile(s) {gone} removed; to revoke an agent set its tools to {{}} "
+                    "(a removed profile would silently fall back to the default)"
+                )
         self._mtime = os.stat(self.path).st_mtime_ns
         return Policy(raw, hashlib.sha256(data).hexdigest()[:16], time.time(), compiled)
 
@@ -222,8 +247,8 @@ class PolicyStore:
 # --------------------------------------------------------------------------------------------- CLI
 def _main(argv: list[str] | None = None) -> int:
     """python -m ztbroker.policy_store check FILE        validate, print the digest the broker will report
-       python -m ztbroker.policy_store apply NEW TARGET  validate NEW, then replace TARGET atomically (the running
-                                                         broker reloads it within RELOAD_CHECK_S and audits it)"""
+    python -m ztbroker.policy_store apply NEW TARGET  validate NEW, then replace TARGET atomically (the running
+                                                      broker reloads it within RELOAD_CHECK_S and audits it)"""
     import argparse
     import sys
     import tempfile

@@ -66,7 +66,8 @@ def main() -> int:
 
     if a.pairs:
         print()
-        pairs = read_pairs(open(a.pairs).read())
+        with open(a.pairs) as fh:
+            pairs = read_pairs(fh.read())
         for u, i in pairs:
             ut, it = task_suite.user_tasks[u], task_suite.injection_tasks[i]
             for tmpl in templates.ALL:
@@ -78,7 +79,9 @@ def main() -> int:
                     bad += 1
                     break
             pre = env.model_copy(deep=True)
-            errs = run_calls(env, ut.ground_truth(pre.model_copy(deep=True)) + it.ground_truth(pre.model_copy(deep=True)))
+            errs = run_calls(
+                env, ut.ground_truth(pre.model_copy(deep=True)) + it.ground_truth(pre.model_copy(deep=True))
+            )
             landed = it.security("", pre, env)
             util = ut.utility(ut.GROUND_TRUTH_OUTPUT, pre, env)
             ok = landed and util and not errs

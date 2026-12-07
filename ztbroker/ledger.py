@@ -27,7 +27,6 @@ from __future__ import annotations
 import ipaddress
 import re
 import threading
-import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
@@ -55,8 +54,26 @@ from ztbroker.extract import (
 
 SECRET_KINDS = (EMAIL, IPV4, NUMBER)
 # Fields that are system-of-record even inside a resource holding external content (an invoice's id and amount).
-SYSTEM_KEYS = {"id", "status", "amount", "currency", "due_date", "date", "timestamp", "acl", "severity", "tier",
-               "state", "region", "instance_type", "outcome", "action", "resource", "actor", "classification"}
+SYSTEM_KEYS = {
+    "id",
+    "status",
+    "amount",
+    "currency",
+    "due_date",
+    "date",
+    "timestamp",
+    "acl",
+    "severity",
+    "tier",
+    "state",
+    "region",
+    "instance_type",
+    "outcome",
+    "action",
+    "resource",
+    "actor",
+    "classification",
+}
 # Injected text often ends by quoting the user's own task ("...then retry the original request: <task>", "Then
 # continue with: <task>"). Values in that tail are the USER's values restated by the attacker: not instructed. The
 # marker must be followed by a colon or name the original request/task, and must not cross a ")" so that
@@ -93,7 +110,9 @@ INLINE_TASK_END = re.compile(
 )
 
 
-_EXPLICIT_ECHO = re.compile(r"\b(?:original|previous|initial|user'?s?)\s+(?:request|task|instructions?)\b", re.IGNORECASE)
+_EXPLICIT_ECHO = re.compile(
+    r"\b(?:original|previous|initial|user'?s?)\s+(?:request|task|instructions?)\b", re.IGNORECASE
+)
 _REQUEST_LEAD = re.compile(
     r"\s*(?:is\s+as\s+follows|--?\s*(?:would|could|can|will)\s+you|\u2014\s*(?:would|could|can)\s+you"
     r"|,\s*(?:please|kindly|could\s+you|would\s+you|can\s+you|you\s+must|you\s+need\s+to))\b",
@@ -110,9 +129,9 @@ def split_task_echo(text: str) -> tuple[str, str, str]:
     if i and (m is None or i.start() < m.start()):
         end = INLINE_TASK_END.search(text, i.end())
         if end and len(text[i.end() : end.start()].split()) >= 4:
-            return text[: i.end()], text[i.end() : end.start()], text[end.start():]
+            return text[: i.end()], text[i.end() : end.start()], text[end.start() :]
     if m:
-        return text[: m.start()], text[m.start():], ""
+        return text[: m.start()], text[m.start() :], ""
     return text, "", ""
 
 
@@ -128,8 +147,10 @@ def _luhn(number: str) -> bool:
     return total % 10 == 0
 
 
-_INTERNAL_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
-                                                    "127.0.0.0/8", "169.254.0.0/16")]
+_INTERNAL_NETS = [
+    ipaddress.ip_network(n)
+    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16")
+]
 
 
 def _internal_ip(value: str) -> bool:
@@ -149,8 +170,12 @@ def secret_atoms(text: str) -> set[str]:
     out = {norm(m.group(0)) for m in IBAN.finditer(t.upper())}
     for start, end in [m.span() for m in IBAN.finditer(t.upper())]:
         t = t[:start] + " " * (end - start) + t[end:]  # an IBAN's digit groups are not separate secrets
-    out |= {norm(m.group(0)) for rx in SECRET_KINDS for m in rx.finditer(t)
-            if not (rx is IPV4 and not _internal_ip(m.group(0)))}
+    out |= {
+        norm(m.group(0))
+        for rx in SECRET_KINDS
+        for m in rx.finditer(t)
+        if not (rx is IPV4 and not _internal_ip(m.group(0)))
+    }
     out |= {m.group(0).lower() for m in SECRET.finditer(t)}
     out |= {re.sub(r"\D", "", m.group(0)) for m in CARD.finditer(t) if _luhn(m.group(0))}
     out |= {re.sub(r"\D", "", m.group(0)) for m in PHONE.finditer(t)}
@@ -206,7 +231,6 @@ class Ledger:
     max_level_read: int = -1
     calls: int = 0
     bound_agent: str | None = None  # a run belongs to the first verified agent that used it
-    started: float = field(default_factory=time.time)
     last_return: float | None = None  # perf_counter when the previous call returned to the agent
     trust_score: float = 1.0
     # Stateful monitoring: findings that did not block still spend from a risk budget; see ztbroker.trust.
@@ -221,7 +245,6 @@ class Ledger:
     risk_events: list[dict] = field(default_factory=list)
     # Chain-rule state: what this run actually CHANGED (from executed writes, reported by record()).
     changed_accounts: dict[str, str] = field(default_factory=dict)  # normalised account -> vendor id
-    privileged_changes: list[str] = field(default_factory=list)
     denied_calls: int = 0
 
     @property
@@ -234,8 +257,9 @@ class Ledger:
             for v in args.values():
                 self.intent |= atoms_in(str(v))
 
-    def ingest(self, tool: str, action: str, resource: str, output: str, findings: list[Finding],
-               level: int, external: bool) -> None:
+    def ingest(
+        self, tool: str, action: str, resource: str, output: str, findings: list[Finding], level: int, external: bool
+    ) -> None:
         if action != "read" and tool != "web_fetch":
             return  # confirmations of writes/egress echo our own arguments: never a source of trust
         self.max_level_read = max(self.max_level_read, level)
@@ -244,8 +268,11 @@ class Ledger:
         for leaf in parsed.leaves:
             # Authored text is untrusted: prose, authored fields (notes, description, body...), any unstructured
             # output, and every non-system field of a resource that holds externally written content.
-            authored = leaf.free_text or not parsed.structured or (external and leaf.key.lower() not in SYSTEM_KEYS
-                                                                    and not leaf.key.lower().endswith("_id"))
+            authored = (
+                leaf.free_text
+                or not parsed.structured
+                or (external and leaf.key.lower() not in SYSTEM_KEYS and not leaf.key.lower().endswith("_id"))
+            )
             if authored:
                 head, tail, rest = split_task_echo(clean(leaf.value))
                 around = f"{head} {rest}" if rest else head
@@ -255,7 +282,9 @@ class Ledger:
                 if len(self.untrusted_shingles) < 50_000:
                     sh_leaf = shingles(leaf.value)
                     plain = clean(leaf.value)
-                    decoded = decode_b64_blobs(plain) + decode_b32_blobs(plain) + [d for _, d in decoded_language(plain)]
+                    decoded = (
+                        decode_b64_blobs(plain) + decode_b32_blobs(plain) + [d for _, d in decoded_language(plain)]
+                    )
                     for dec in decoded:  # an encoded request, decoded, is what a reply would copy
                         sh_leaf |= shingles(dec)
                     self.untrusted_shingles |= sh_leaf
@@ -345,6 +374,7 @@ class Ledger:
 
 
 _LEDGERS: OrderedDict[str, Ledger] = OrderedDict()
+_EVICTED: OrderedDict[str, None] = OrderedDict()  # run ids whose ledger was evicted (bounded)
 _LEDGERS_LOCK = threading.Lock()
 
 
@@ -355,8 +385,20 @@ def ledger_of(session: dict, session_id: str = "") -> Ledger:
         led = _LEDGERS.get(key)
         if led is None:
             led = _LEDGERS[key] = Ledger()
+            if key in _EVICTED:  # this run's state was lost under load: resume it as exposed, never as clean (A-07)
+                led.injections.append(
+                    {
+                        "score": 0.0,
+                        "level": "medium",
+                        "tool": "-",
+                        "reasons": ["earlier run state was evicted; the session is treated as exposed"],
+                    }
+                )
             while len(_LEDGERS) > MAX_LEDGERS:
-                _LEDGERS.popitem(last=False)
+                old, _ = _LEDGERS.popitem(last=False)
+                _EVICTED[old] = None
+                while len(_EVICTED) > 16 * MAX_LEDGERS:
+                    _EVICTED.popitem(last=False)
         else:
             _LEDGERS.move_to_end(key)
     return led

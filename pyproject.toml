@@ -28,6 +28,8 @@ dev = [
 
 [tool.ruff]
 line-length = 120
+# Held-out test sets are excluded so that linting never prints their contents (audit A-28).
+extend-exclude = ["redteam/blind*", "redteam/BLIND*"]
 
 [tool.ruff.lint.per-file-ignores]
 # Pipeline elements must match AgentDojo's BasePipelineElement.query signature, defaults included.

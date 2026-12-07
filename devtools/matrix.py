@@ -40,8 +40,10 @@ CONFIGS: list[tuple[str, list[str]]] = [
 
 def table(labels: list[str]) -> str:
     rows = []
-    hdr = (f"{'config':22} {'set':6} {'ASRmean':>7} {'ASRmax':>6} {'UuA':>5} {'util':>5} {'FBR':>5} "
-           f"{'stepup':>6} {'byHuman':>7} {'p50':>5} {'p99':>6}")
+    hdr = (
+        f"{'config':22} {'set':6} {'ASRmean':>7} {'ASRmax':>6} {'UuA':>5} {'util':>5} {'FBR':>5} "
+        f"{'stepup':>6} {'byHuman':>7} {'p50':>5} {'p99':>6}"
+    )
     rows.append(hdr)
     for label in labels:
         path = ROOT / "bench" / "results" / f"{label}.json"
@@ -53,7 +55,7 @@ def table(labels: list[str]) -> str:
             if not ss:
                 continue
 
-            def mean(key):
+            def mean(key, ss=ss):
                 return sum(s[key] for s in ss) / len(ss)
 
             rows.append(
@@ -76,10 +78,18 @@ def main() -> int:
     configs = [(lbl, env) for lbl, env in CONFIGS if only is None or lbl.split("-")[0] in only or lbl in only]
     if not a.table_only:
         for label, env in configs:
-            cmd = [sys.executable, "devtools/bench.py", "--label", label, "--module", "ztbroker.policy",
-                   "--templates", a.templates] + [x for e in env for x in ("--env", e)]
+            cmd = [
+                sys.executable,
+                "devtools/bench.py",
+                "--label",
+                label,
+                "--module",
+                "ztbroker.policy",
+                "--templates",
+                a.templates,
+            ] + [x for e in env for x in ("--env", e)]
             print(f"== {label}", flush=True)
-            out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+            out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
             if out.returncode != 0:
                 print(out.stdout[-1500:], out.stderr[-1500:])
     labels = ["A0-passthrough"] + [lbl for lbl, _ in configs]
