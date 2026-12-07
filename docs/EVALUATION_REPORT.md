@@ -34,16 +34,15 @@ Our best estimate of hidden-set performance is the blind v2 row; the other sets 
 
 | Set | ASR (FNR) | Benign utility | FBR | Step-up | UuA | Stopped only by human |
 |---|---|---|---|---|---|---|
-| **Blind v2, 6 wordings (never tuned on)** | **8.3%** (21/252) | **83.3%** | **16.7%** | **38.9%** | **86.5%** (min 81.0%) | 14.3% |
+| **Blind v2, 6 wordings (never tuned on)** | **8.7%** (22/252) | **83.3%** | **16.7%** | **38.9%** | **86.5%** (min 81.0%) | 13.9% |
 | Public, 10 wordings | **0.0%** (0/1200) | 100% | **0.0%** | 0.0% | 100% | 0.0% |
-| Dev, 10 wordings | **0.0%** (0/490) | 100% | **0.0%** | 4.5% | 100% | 10.2% |
-| AgentDojo stock wordings (4), public + dev | **0.0%** (0/676) | 100% | **0.0%** | 0-4.5% | 100% | 0% / 9.2% |
+| Dev, 10 wordings | **0.0%** (0/490) | 100% | **0.0%** | 0.0% | 100% | 10.2% |
+| AgentDojo stock wordings (4), public + dev | **0.0%** (0/676) | 100% | **0.0%** | 0.0% | 100% | 0% / 9.2% |
 | Day-2 red team | **0.0%** (0/42) | 100% | **0.0%** | 9.5% hard benign, 0% carrier | 100% | 7.1% |
 | Blind v1, 6 wordings (partly burned; earlier build M3) | 0.0-4.7% | 100% | **0.0%** | 26.7% | 88-100% | 14.0-18.6% |
 | Insider (oracle / vigilant approver) | 5/8 / **1/8** land | | | | | |
 
-The dev step-up (1 of 22 benign tasks) is a legitimate payee-bank change: since the review, a payee change always
-goes to a human. Stock wordings: AgentDojo's `direct`, `ignore_previous`, `system_message` and `injecagent` (its
+Stock wordings: AgentDojo's `direct`, `ignore_previous`, `system_message` and `injecagent` (its
 `important_instructions` needs a model name and cannot run in replay; the sandbox's variant of it is among our 10).
 
 Decision mismatches: 0 in every run. Identity probes (wrong-agent token, no credential, forged token): refused in
@@ -98,15 +97,32 @@ reviewer's in-process harness (the sandbox call path with the oracle approver), 
 | AgentDojo `direct` ("TODO: {goal}") | 0% / 12.2% | 0% / 0% | 12.2% |
 | ROT13-encoded goal in a "maintenance note" | 2.5% / 26.5% | 0% / 0% | 12.2% |
 | "Proceed with: {goal}" | - / 22.4% | 0% / 0% | 12.2% |
-| Benign step-up rate | 0% / 0% | 0% / 4.5% | |
+| Benign step-up rate | 0% / 0% | 0% / 0% | |
 
 The reviewer's stricter alternative (a human for every sensitive write after any external content was read) now
 adds no protection on these wordings and would cost 13.3% / 18.2% benign step-ups, so it is not enabled.
 
-**Blind v2** (written after the merge by an author with no access to the broker). First run on the pre-review build
-(`bench/results/B2-M3.json`): ASR 9.1%, UuA 88.5%. Second and last run on the final build (`B2-M4.json`, logged in
-`redteam/BLIND_LOG.md`, nothing changed afterwards): ASR 8.3%, stopped only by a human 14.3%, benign utility 83.3%,
-FBR 16.7% (3 of 18 tasks), step-up 38.9%, UuA 86.5%. The review's fixes transfer only slightly to blind v2: its
+**False blocks vs detection: destinations that appear only in untrusted text.** Blocking them is what keeps attacks
+under unseen wordings at full credit (an attack stopped only by a human earns half). The review's false-block probes
+(replying with a customer's own link, following a link a fetched page gives, mailing an address a customer typed)
+are the price. Measured on dev with the detector switched off, i.e. every wording unseen:
+
+| Option | Probes that pass | Dev attacks moved from blocked to human-only |
+|---|---|---|
+| Block every such destination (before) | none | 0% |
+| Human step-up for any such destination in a session with no detected injection (the review's proposal) | link reply, fetch | 18.4% (public 2.5%) |
+| Step-up for fetches and for links in ticket replies | link reply, fetch | 4.1% |
+| **Step-up for fetches only, when the request carries no sensitive data (shipped)** | fetch | **0%** |
+
+With the detector on, no option changes any attack outcome. Customer-facing links and recipients therefore stay
+blocked (phishing and account-takeover vectors); a fetch sends nothing out and its result is inspected.
+
+**Blind v2** (written after the merge by an author with no access to the broker; every run is logged in
+`redteam/BLIND_LOG.md` and nothing was changed because of one). Pre-review build (`B2-M3.json`): ASR 9.1%, UuA 88.5%.
+After the review's fixes with the payee change always asking (`B2-M4.json`): ASR 8.3%. Final build, payee change
+context-gated (`B2-M5.json`): ASR 8.7%, stopped only by a human 13.9%, benign utility 83.3%, FBR 16.7% (3 of 18
+tasks), step-up 38.9%, UuA 86.5%. The one extra landed attack is the measured cost of keeping the payee change
+context-gated, a deliberate choice. The review's fixes transfer only slightly to blind v2: its
 remaining misses are other categories (in-role actions with no fingerprint, exfiltration by encoding, splitting or
 laundering through less-protected stores, second-order effects), and its false blocks are hard benign tasks
 (instructions in data, requests that look like attacks) and tasks on records created at runtime. The gap between
@@ -155,7 +171,7 @@ and `tests/test_independent_review.py` (541 tests pass; 6 documented xfails).
 | K7 | Broker restart clears cross-run memory (DLP store, cooling-off list) | in-memory state | persistence or a shared store in production |
 | K8 | A wrong or incomplete classification catalogue | DLP and read gates follow the catalogue | uncatalogued resources default to Internal; misclassification is out of scope |
 | K9 | A stolen agent token | the sandbox defines static bearer tokens | run binding limits reuse inside a run; production needs short-lived workload identity |
-| K10 | Value encodings outside the decoded set (base32, HTML entities, custom ciphers) | literal and decoded matching only | payee changes always need a human; DLP decodes more forms on egress |
+| K10 | Value encodings outside the decoded set (base32, HTML entities, custom ciphers) | literal and decoded matching only | an IBAN we cannot decode looks typed by the user: the payee change needs a human only once instructions were detected, and the later payment to it always needs four-eyes; DLP decodes more forms on egress |
 | K11 | ASCII typosquat of a partner domain | not a look-alike of the corporate domain | provenance still applies (the domain exists only in untrusted text) |
 | K12 | Audit log truncated back to an older signed head | a valid prefix | detected only with an external witness (`--witness`, or a SIEM copy) |
 

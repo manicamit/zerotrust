@@ -16,9 +16,9 @@ Every claim below is backed by a run, a test or a measurement in this repo. Flaw
 
 ## 0a. Independent review (2026-12-06) and second fix round (2026-12-07)
 A separate adversarial review (`docs/INDEPENDENT_REVIEW.md`) confirmed 32 further flaws with proof-of-concept tests
-(`tests/test_independent_review.py`). After the second fix round 26 of them are regression tests that pass; 6 remain
+(`tests/test_independent_review.py`). After the second fix round 27 of them are regression tests that pass; 5 remain
 documented xfails (head rollback without an external witness, by construction; the kit's own catalogue read, outside
-the broker module; four deliberate false-block trade-offs). The fix-status table at the top of that document lists
+the broker module; three deliberate false-positive trade-offs, measured in the evaluation report). The fix-status table at the top of that document lists
 each finding, what changed and what remains open.
 
 ## 0. Status after the fix round (2026-12-06, same day)

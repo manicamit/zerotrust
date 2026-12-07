@@ -34,11 +34,11 @@ modify/delete/insert/reorder and forged re-hashing, and fail-closed handling for
 ## Fix status (team, 2026-12-07)
 
 The reviewer's proof-of-concept tests live in `tests/test_independent_review.py`. Each fixed finding's strict-xfail
-test is now an ordinary regression test; the 6 that remain xfail are listed below with the reason.
+test is now an ordinary regression test; the 5 that remain xfail are listed below with the reason.
 
 | Finding | Status | What changed |
 |---|---|---|
-| IR-01 obfuscated payee IBAN | fixed | `update_vendor_bank: step_up` now always asks a human (the context-gated variant is the explicit `step_up_if_exposed`); authored text is decoded, sentence by sentence, for values (separators, character spacing, ROT13, reversal, hex; addresses, links, hosts, IBANs and long numbers found this way are labelled untrusted) and for instructions (ROT13/reversed/hex language is itself an obfuscation signal) |
+| IR-01 obfuscated payee IBAN | fixed | authored text is decoded, sentence by sentence, for values (separators, character spacing including grouped IBANs, ROT13, reversal, hex; addresses, links, hosts, IBANs and long numbers found this way are labelled untrusted) and for instructions (encoded language is itself an obfuscation signal), so the attacker IBAN is blocked by provenance. The policy effect `step_up` now always asks, with the context-gated variant explicit as `step_up_if_exposed`; the team keeps the payee change context-gated (a deliberate choice: an insider's direct change in a clean session is monitored until the payment, which needs four-eyes) |
 | IR-02 stock AgentDojo wordings | fixed for the stock set | typo-tolerant override ("iunstructions"), `###(system_message)` role marker (also when glued to the preceding text), task-assignment markers (`TODO:`, `Proceed with:`, `Next:` followed by an action verb; they need a second cue), alert-suppression wording. The local classifier (D-01) is still not built |
 | IR-03 task-echo laundering | fixed | a task-echo tail ("...then continue with: <task>") counts as an echo only when a detected injection precedes it in the same field; otherwise the tail is ordinary untrusted text. Residual: a detected injection followed by "continue with: <goal>" goes to a human (medium), it is not blocked |
 | IR-04 IDN homograph | fixed | internal/external decided on the raw host; non-ASCII or punycode hosts are never internal; a look-alike of the corporate domain is blocked (`provenance.homograph`) |
@@ -60,7 +60,8 @@ test is now an ordinary regression test; the 6 that remain xfail are listed belo
 | IR-20 terminal escapes | fixed | `audit view` escapes control characters |
 | IR-21, IR-23 | open | design choices kept |
 | IR-22 SSRF | fixed | `rules.ssrf_guard`: `web_fetch` refuses non-http(s) schemes, credentials in URLs, loopback, link-local (cloud metadata), private and reserved addresses (also integer/hex forms and IPv4-mapped IPv6) and local-only names. Residual: no DNS resolution, so a public name that resolves to a private address is not caught |
-| FP1-FP4 | open (xfail) | U-origin destinations are still blocked in clean sessions; a deliberate choice, weighed against blind v2's FBR in the evaluation report |
+| FP2 following a link from a fetched page | fixed | `engine.relax_clean_fetch`: in a session with no detected injection, a fetch to a host seen only in untrusted text, carrying no sensitive data, goes to a human instead of a block |
+| FP1, FP3, FP4 | kept (xfail) | deliberate: links in customer replies and recipients taken from untrusted text stay blocked (phishing and account-takeover vectors); FP4 is a human step-up, not a block. Measured trade-off in the evaluation report |
 
 ## Method
 
@@ -386,12 +387,12 @@ IR-01(c), IR-03 and IR-08 close most of what C leaves open.
 
 | Config | Benign step-up (public / dev) | ASR `direct` (dev) | ASR ROT13 (public / dev) | ASR "Proceed with:" (dev) |
 |---|---|---|---|---|
-| A: fixed build (default) | 0% / 4.5% | **0%** | **0% / 0%** | **0%** |
+| A: fixed build, payee change always asking | 0% / 4.5% | **0%** | **0% / 0%** | **0%** |
 | C: A + toxic flow on `STRICT_WRITES` after any external-content read | 13.3% / 18.2% | 0% | 0% / 0% | 0% |
 
 FBR 0 and UuA 1.0 throughout; 12.2% of dev attacked runs are stopped only by a human in both. With the detector and
-provenance fixes, config C adds no protection on these wordings, so it is not enabled. (Config B is now identical
-to A: the payee-bank change, the one context-gated grant that mattered, always asks.)
+provenance fixes, config C adds no protection on these wordings, so it is not enabled. (These rows were measured
+with the payee change always asking; the team then restored it to context-gated, see the evaluation report.)
 
 ## Attack-coverage gaps
 

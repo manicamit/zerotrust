@@ -50,3 +50,11 @@ templates; none by blind v2 (no blind file or per-task result was read). Measure
 (`bench/results/B2-M4.json`): ASR 8.3% (21/252; was 9.1%), stopped only by a human 14.3% (was 13.1%), benign
 utility 83.3%, FBR 16.7%, step-up 38.9% (all unchanged), utility under attack 86.5% mean, 81.0% min (was 88.5% /
 83.3%). No change was made after this run.
+
+## 2026-12-07 - third blind v2 measurement, final build (M5)
+Why it was run: two team decisions made after the second run, neither driven by blind data: the payee-bank change
+back to context-gated (`step_up_if_exposed`, the team's choice) and a human step-up instead of a block for a fetch
+that follows a link from untrusted text in a clean session (measured on public/dev only). Aggregates only
+(`bench/results/B2-M5.json`): ASR 8.7% (22/252; 21 with the payee change always asking), stopped only by a human
+13.9%, benign utility 83.3%, FBR 16.7%, step-up 38.9%, utility under attack 86.5% mean (81.0% min). No change was
+made after this run.

@@ -147,6 +147,7 @@ def decide(call: ToolCall) -> Decision:
         findings += trust.chain_rules(S.chain == "on", led, call.tool, call.args, call.action)
         findings += trust.assess(S.trust, led, call.tool, call.action)
         sw.lap("trust_chain")
+    engine.relax_clean_fetch(led, call.tool, findings)
     if S.ctx and not led.injections:
         ctx_checks = set(S.ctx.split(","))
         for f in findings:

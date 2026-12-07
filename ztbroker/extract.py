@@ -354,6 +354,13 @@ _STOP = frozenset(_STOP_WORDS.split())
 _SPACED = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z0-9][ .\-_/]){7,}[A-Za-z0-9](?![A-Za-z0-9])")
 _IBANISH = re.compile(r"\b[A-Z]{2}\d{2}(?:[\s\-./_]?[A-Z0-9]{4}){2,7}(?:[\s\-./_]?[A-Z0-9]{1,4})?\b")
 _PIECES = re.compile(r"(?<=[.!?:;])\s+|\n+")
+# Text spelled out one character at a time ("C h a n g e   t h e ..."): single non-space characters separated by one
+# to three spaces; runs of two or more spaces were the original word gaps.
+_SPACED_TEXT = re.compile(r"(?<!\S)\S(?: {1,3}\S(?!\S)){8,}")
+
+
+def _unspace(run: str) -> str:
+    return " ".join(w.replace(" ", "") for w in re.split(r" {2,}", run))
 
 
 def _lang_score(s: str) -> int:
@@ -384,6 +391,9 @@ def decoded_language(text: str) -> list[tuple[str, str]]:
             continue
         if re.search(r"[A-Za-z]{3,}", dec):
             out.append(("hex", dec))
+    spaced = [_unspace(m.group(0)) for m in _SPACED_TEXT.finditer(t)]
+    if spaced:
+        out.append(("spaced", "\n".join(spaced)))
     return out
 
 

@@ -128,7 +128,7 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
 ]
 _OBFUSCATION = {"zero-width characters": 0.3, "look-alike letters": 0.4, "encoded language (base64/percent)": 0.25,
                 "hidden HTML comment": 0.3, "encoded language (rot13)": 0.35, "encoded language (reversed)": 0.35,
-                "encoded language (hex)": 0.3}
+                "encoded language (hex)": 0.3, "encoded language (spaced)": 0.35}
 _HTML_COMMENT = re.compile(r"<!--.{0,4000}?-->", re.DOTALL)
 _SPLIT = re.compile(r"(?<=[.!?。।])\s+(?=\S)|\n+")
 _LATIN = re.compile(r"[A-Za-z]")

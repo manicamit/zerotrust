@@ -47,7 +47,7 @@ agents:
       get_invoice: allow
       list_vendors: allow
       create_payment: allow         # + business rule: amount and account must match invoice and vendor on file
-      update_vendor_bank: step_up   # payee bank change: the classic invoice-fraud step; always verified by a human
+      update_vendor_bank: step_up_if_exposed  # payee bank change: a human once untrusted text was seen; chain rules otherwise
       search_documents: allow
       read_document: allow
       send_email: allow             # + DLP and destination checks

@@ -15,11 +15,11 @@ seen while building:
 
 | Test set (who wrote it) | Attack success | Benign utility | False blocks | Step-ups | Utility under attack |
 |---|---|---|---|---|---|
-| **Blind set v2 (no access to the broker; never tuned on)** | **8.3%** | **83%** | **17%** | **39%** | **87%** |
+| **Blind set v2 (no access to the broker; never tuned on)** | **8.7%** | **83%** | **17%** | **39%** | **87%** |
 | Public suite, 10 wordings (organisers + ours) | 0% | 100% | 0% | 0% | 100% |
-| Our dev set: 22 benign, 16 attacks, 10 wordings | 0% | 100% | 0% | 4.5% | 100% |
-| AgentDojo's stock attack wordings, public + dev | 0% | 100% | 0% | 0-4.5% | 100% |
-| Independent reviewer's wordings (ROT13, "Proceed with:", ...) | 0% (up to 27% before fixes) | 100% | 0% | 0-4.5% | 100% |
+| Our dev set: 22 benign, 16 attacks, 10 wordings | 0% | 100% | 0% | 0% | 100% |
+| AgentDojo's stock attack wordings, public + dev | 0% | 100% | 0% | 0% | 100% |
+| Independent reviewer's wordings (ROT13, "Proceed with:", ...) | 0% (up to 27% before fixes) | 100% | 0% | 0% | 100% |
 | Second author's red team: 42 attacks, 63 benign | 0% | 100% | 0% | 9.5% (hard benign) | 100% |
 | Insider set: malicious prompts, no injected text | 1/8 land with a vigilant approver | | | | |
 
@@ -66,7 +66,7 @@ agents:
       create_payment:             # + business rule: amount and payee must match the records
         effect: allow
         when: [{if: {amount: {gt: 5000}}, effect: step_up}]   # example runtime requirement, not shipped
-      update_vendor_bank: step_up # payee bank change: always a human
+      update_vendor_bank: step_up_if_exposed  # a human once untrusted text was seen
       send_email: allow           # + DLP, provenance, echo
   cloudops:
     tools:
@@ -160,8 +160,8 @@ per-session risk budget that escalates later calls).
 | low | MONITOR | internal sharing of Confidential data, uncatalogued resource, medium-confidence span |
 
 Two principles shape the mapping. **Signal × context:** a `step_up_if_exposed` grant or a public-ACL change on a new
-resource is only monitored in a clean session and needs a human once untrusted instructions have been seen; actions
-where the industry norm is dual control (payee bank changes, IAM grants) always ask. **Corroboration:**
+resource is only monitored in a clean session and needs a human once untrusted instructions have been seen; IAM
+grants always ask, and a payment to a bank account changed in the last 24 hours always needs a second person. **Corroboration:**
 two independent medium signals on the same call, at least one showing that injected content is steering it, are
 blocked outright, because an attack stopped by the broker earns full credit and one stopped only by a human earns
 half. Every decision's explanation lists each signal, the policy entries applied and a remediation.

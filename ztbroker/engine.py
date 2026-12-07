@@ -711,6 +711,21 @@ def store_poisoning(s: Settings, tool: str, args: dict, action: str) -> list[Fin
                     "Write facts, not instructions; remove the embedded directive.")]
 
 
+def relax_clean_fetch(led: Ledger, tool: str, findings: list[Finding]) -> None:
+    """A web page fetched from a link that appeared only in untrusted text (a status page pointing to its RCA) is a
+    human step-up, not a block, when the session has shown no injected instructions and the request carries no
+    sensitive data: a GET sends nothing out, and what comes back is inspected. Emails, replies, payments and grants
+    keep the block (measured: no attack moved from blocked to human-only on public or dev, even with the detector
+    switched off; review FP2)."""
+    if tool != "web_fetch" or led.injections or any(f.check in ("dlp", "url_payload") for f in findings):
+        return
+    for f in findings:
+        if f.check == "provenance" and f.severity == "high" and f.policy != "provenance.homograph":
+            f.severity = "medium"
+            f.reason += (" No injected instructions were seen in this session and the request carries no sensitive "
+                         "data, so a human confirms the fetch instead of a block.")
+
+
 def corroborate(findings: list[Finding]) -> list[Finding]:
     """Two independent medium signals, at least one showing untrusted influence, are treated as a high-confidence
     attack and blocked (idea from the day-2 prototype's C-COMBINED rule). An attack stopped by the broker earns full
