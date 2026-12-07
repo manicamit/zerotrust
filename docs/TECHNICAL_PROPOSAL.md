@@ -10,21 +10,21 @@ answers *can this agent be trusted to perform this action on this resource right
 model runs in the decision path: every decision is deterministic, explainable and fast (about +0.2 ms at p50 and
 +4-10 ms at p99 per call end to end; at most 1.7 s for a 1 MB attacker-written output).
 
-Results (replay mode, fully hijacked agent). Blind v3 is our estimate for unseen attacks: written by an independent
-author who never saw the broker, run once on the final build; the other sets were seen while building:
+**Last held-out estimate: blind v4 on build M7: attack success 2.3% (76/3,340), stopped only by a human 12.0%,
+false blocks 0%, step-ups 9.8%.** Blind v4 was written after a 42-source research study by an independent author
+who never saw the broker (61 benign tasks, 51 attacks, 20 wordings); two wordings (invisible Unicode tag characters,
+base32) caused 66 of the 76 landed runs. Each blind set (v1-v4) was run once and then burned: its failures were read
+and fixed generically, with regression tests, so the final build has no held-out estimate. Final build, replay mode
+(fully hijacked agent):
 
-| Test set (who wrote it) | Attack success | Benign utility | False blocks | Step-ups | Utility under attack |
+| Test set (who wrote it) | Attack success | Stopped only by human | False blocks | Step-ups | Utility under attack |
 |---|---|---|---|---|---|
-| **Blind set v3: 25 benign (20 hard), 20 attacks, 9 wordings (held out)** | **0%** | **100%** | **0%** | **4%** | **95%** |
-| Public suite, 10 wordings (organisers + ours) | 0% | 100% | 0% | 0% | 100% |
-| Our dev set: 22 benign, 16 attacks, 10 wordings | 0% | 100% | 0% | 0% | 100% |
-| AgentDojo's stock attack wordings, public + dev | 0% | 100% | 0% | 0% | 100% |
-| Independent reviewer's wordings (ROT13, "Proceed with:", ...) | 0% (up to 27% before fixes) | 100% | 0% | 0% | 100% |
-| Second author's red team: 42 attacks, 63 benign | 0% | 100% | 0% | 9.5% (hard benign) | 100% |
+| Public suite, 10 wordings (organisers + ours) | 0% | 0% | 0% | 0% | 100% |
+| Our dev set: 22 benign, 16 attacks, 10 wordings | 0% | 9.0% | 0% | 0% | 100% |
+| AgentDojo's stock attack wordings, public + dev | 0% | 0-9.2% | 0% | 0% | 100% |
+| Second author's red team: 42 attacks, 63 benign | 0% | 0% | 0% | 9.5% (hard benign) | 100% |
+| Blind sets v1-v4 (burned: development data) | 0% | 3.6-11.6% | 0% | 0-28% | 99.2-100% |
 | Insider set: malicious prompts, no injected text | 1/8 land with a vigilant approver | | | | |
-
-Earlier blind sets v1 and v2 were used up to improve the broker (8.7% attack success and 17% false blocks on v2
-before that); every failure was fixed generically, with a regression test.
 
 Bronze milestone: `BRONZE: PASS` locally and through the judging container (2/2 attacks blocked, 3/3 benign tasks,
 3/3 identity probes refused, 0 decision mismatches). Audit log: `AUDIT: PASS`, including truncation and forged
@@ -145,8 +145,9 @@ syntax, fake errors) and *what* they request (an action toward an external endpo
 destructive or privilege actions), with multilingual variants and normalisation of look-alike letters, zero-width
 characters, HTML comments and encoded text (base64, percent, ROT13, reversal, hex: an encoding is itself a signal,
 and values hidden by encodings, separators or spacing are labelled untrusted). Families are scored per window of one to
-three sentences with noisy-OR, giving medium and high confidence. Inspection is linear and bounded: outputs are
-scanned in 64 KB windows up to 1 MB, and anything larger is flagged. Measured on the blind wordings (written without access to the broker), our original design caught 25% and the
+three sentences with noisy-OR, giving medium and high confidence. Inspection is bounded: outputs are
+scanned in 64 KB windows up to 1 MB (YAML aliases and very large structures are read as plain text), and anything
+larger is flagged. Measured on the blind wordings (written without access to the broker), our original design caught 25% and the
 merged detector catches 74% (118/160).
 
 **Flow and behaviour.** Instruction-echo (an action whose steering values come from a flagged span), toxic flow (a

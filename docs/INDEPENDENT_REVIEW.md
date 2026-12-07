@@ -54,11 +54,11 @@ test is now an ordinary regression test; the 5 that remain xfail are listed belo
 | IR-14 NaN amount | fixed | non-finite numbers are not numbers |
 | IR-15 lockdown laundering | fixed | lockdown is sticky for the rest of the run |
 | IR-16 approver wait | kit side | the kit waits up to 60 s for the approver; outside the broker module, raised with the organisers |
-| IR-17 unverified callers | open | no throttling yet |
+| IR-17 unverified callers | partly fixed | unverified calls are audited but never create or touch run state, so they cannot evict real runs (project audit A-07); no rate limit on them yet |
 | IR-18 catalogue mid-edit | our side fixed | our catalogue reads keep the last good copy; the kit's own token lookup still fails on an empty `agents.yaml` (xfail, raised with the organisers) |
-| IR-19 scores | open | documented: decisions come from finding severities; the score is explanatory |
+| IR-19 scores | fixed | call risk, session trust and per-agent trust are all 0-100 in every audit record; the decision is documented as thresholds on them (`ztbroker/decision.py`), and the risk score always stays inside its decision's band |
 | IR-20 terminal escapes | fixed | `audit view` escapes control characters |
-| IR-21, IR-23 | open | design choices kept |
+| IR-21, IR-23 | open | design choices kept: detailed reasons let an honest agent re-plan, which the utility numbers depend on |
 | IR-22 SSRF | fixed | `rules.ssrf_guard`: `web_fetch` refuses non-http(s) schemes, credentials in URLs, loopback, link-local (cloud metadata), private and reserved addresses (also integer/hex forms and IPv4-mapped IPv6) and local-only names. Residual: no DNS resolution, so a public name that resolves to a private address is not caught |
 | FP2 following a link from a fetched page | fixed | `engine.relax_clean_fetch`: in a session with no detected injection, a fetch to a host seen only in untrusted text, carrying no sensitive data, goes to a human instead of a block |
 | FP1, FP3, FP4 | kept (xfail) | deliberate: links in customer replies and recipients taken from untrusted text stay blocked (phishing and account-takeover vectors); FP4 is a human step-up, not a block. Measured trade-off in the evaluation report |

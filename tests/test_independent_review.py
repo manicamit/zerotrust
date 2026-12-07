@@ -1483,6 +1483,7 @@ def test_deeply_nested_output_neither_crashes_nor_raises():
     RecursionError. Run in a subprocess so a crash fails the test instead of killing pytest."""
     import subprocess
     import sys
+
     code = (
         "from ztbroker import extract\n"
         "for n in (1_000, 50_000):\n"
@@ -1496,8 +1497,10 @@ def test_deeply_nested_output_neither_crashes_nor_raises():
 
 def test_ibans_are_blanked_in_linear_time_with_correct_offsets():
     import time as _t
+
     from ztbroker.extract import atoms_in_long
     from ztbroker.ledger import secret_atoms
+
     t0 = _t.perf_counter()
     secret_atoms("DE89 3704 0044 0532 0130 00 " * 2000)
     assert _t.perf_counter() - t0 < 1.0

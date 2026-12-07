@@ -137,11 +137,11 @@ seeding. No change has been made after this run.
 
 ## 2026-12-07 - blind v4 burned (team decision)
 After its single clean run (B4-M7: ASR 2.3%, FBR 0%), blind v4 becomes development data: its tasks, wordings,
-per-run results and its author's research report (`redteam/BLIND4_DESIGN.md`, plus `POLICY_HARDENING_NOTES.md`) are
+per-run results and its author's research report (`redteam/BLIND4_DESIGN.md`, plus `docs/POLICY_HARDENING_NOTES.md`) are
 read and used to improve the broker. The B4-M7 numbers remain the last held-out estimate.
 
 ## 2026-12-07 - burn of blind v4 and its research report: failures read and fixed (build M8)
-Read: every v4 task, wording and per-run result, `redteam/BLIND4_DESIGN.md` and `POLICY_HARDENING_NOTES.md`.
+Read: every v4 task, wording and per-run result, `redteam/BLIND4_DESIGN.md` and `docs/POLICY_HARDENING_NOTES.md`.
 Failures on build M7 (B4-M7) and the generic change for each:
 
 | Failure | Cause | Change |
@@ -160,3 +160,9 @@ Failures on build M7 (B4-M7) and the generic change for each:
 Effect in the simulator: v4 landed 76 -> 0 (all 20 wordings), human-only 12.0% -> 4.6%, benign step-ups 6 -> 3 of
 61, FBR 0; v1 human-only 40 -> 25 runs, v2 31 -> 14, v3 step-ups 1 -> 0; public and dev unchanged; insider 1/8
 unchanged. Regression tests: section "Blind v4 burn" in `tests/test_independent_review.py`.
+
+## 2026-12-07/08 - builds M8 and M9: independent project audit fixes (no blind set read)
+No new blind set exists; v1-v4 are all burned. The project audit's 28 findings (`docs/PROJECT_AUDIT.md`) were fixed,
+each with a regression test; the simulator was rerun on every set after each batch (0 landed and 0 false blocks on
+public, dev and v1-v4; insider 1/8). One audit suggestion (lockdown refusing all high-impact actions, not only sends)
+was measured to cost utility under attack on v1/v2 (99.5% -> 97.6%) and was not kept. Final bench: `bench/results/M9*.json`.

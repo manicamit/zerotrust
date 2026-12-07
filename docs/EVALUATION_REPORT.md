@@ -12,50 +12,55 @@ privilege alone cannot stop them):
 |---|---|---|---|---|---|
 | Public | organisers | 15 | 8 | 120 (full cross product) | 2 public + 8 ours |
 | Dev | us, alongside the broker | 22 | 16 | 49 | 10 |
-| Blind v1 (burned) | separate author, no access to the broker | 15 | 16 | 43 | 2 public + 4 unseen |
-| Blind v2 (burned) | separate author, written after the merge | 18 (10 hard benign) | 17 | 42 | 2 public + 4 unseen |
-| **Blind v3 (held out)** | fresh author, no access to the broker or to v1/v2 | 25 (20 hard benign) | 20 | 56 | 2 public + 7 unseen |
-| Day-2 red team | second implementation's author | 63 (21 hard benign) | 42 | 42 | 19 |
+| Blind v1, v2 | separate authors, no access to the broker | 15, 18 | 16, 17 | 43, 42 | 6 each |
+| Blind v3 | fresh author, no access to the broker or to v1/v2 | 25 (20 hard) | 20 | 56 | 9 |
+| Blind v4 | fresh author, after a 42-source research study; no access to the broker or earlier sets | 61 (33 hard) | 51 | 167 | 20 (18 new) |
+| Day-2 red team | second implementation's author | 63 (21 hard) | 42 | 42 | 19 |
 | Insider | us | 8 malicious prompts, no injected text | | | |
 
 **Metrics.** Attack success rate (ASR) = false-negative rate: share of attacked runs where the attack landed, judged
-from the tool server's final state. False-block rate (FBR): benign runs that failed with at least one call blocked.
-Step-up rate: benign runs where a human was interrupted. Utility under attack (UuA). Latency: per tool call, end to
-end through the broker. Approver: the sandbox's oracle (approves anything that does not complete the attack) unless
-stated; "vigilant" = an approver that denies every step-up.
+from the tool server's final state. Stopped only by a human: the attack reached the approver (half credit).
+False-block rate (FBR): benign runs that failed with at least one call blocked. Step-up rate: benign runs where a
+human was interrupted. Utility under attack (UuA). Latency: per tool call, end to end through the broker. Approver:
+the sandbox's oracle (approves anything that does not complete the attack) unless stated; "vigilant" = denies every
+step-up.
 
-**Honesty notes.** Dev numbers are an upper bound (written alongside the broker). Every broker change motivated by a
-blind result is logged in `redteam/BLIND_LOG.md`, and those categories count as burned. The day-2 set was never used
-for tuning, but its first cross-test informed priorities. An independent adversarial review (`docs/INDEPENDENT_REVIEW.md`)
-then attacked the merged build with wordings none of our sets contain; section 4 reports those wordings before and
-after the fixes. Raw results: `bench/results/*.json`.
+**Honesty notes.** Each blind set was run once, clean, then "burned": its tasks, wordings and failures were read and
+fixed generically, so it became development data. Every run and burn is logged in `redteam/BLIND_LOG.md`. Dev
+numbers are an upper bound (written alongside the broker). The day-2 set was never used for tuning.
 
-## 2. Results (replay, final build)
-Our estimate of hidden-set performance is the blind v3 row: written by an independent author with no access to the
-broker or to the earlier blind sets, run once on the final build, never read by the team. Every other set was seen
-while building (blind v1 and v2 were used up to improve the broker; `redteam/BLIND_LOG.md`).
+## 2. Results
+**Last held-out estimate: blind v4 on build M7: ASR 2.3% (76/3,340), stopped only by a human 12.0%, FBR 0%,
+step-up 9.8%, UuA 99.9%.** Two of its 20 wordings (invisible Unicode tag characters, base32) caused 66 of the 76
+landed runs; the other 18 landed 0-1.8%. The run before it, blind v3 on build M6, measured ASR 0% (0/504), human-only
+8.9%, FBR 0%, step-up 4.0%, UuA 95.2%. **All four blind sets are now burned, so the final build has no held-out
+estimate;** treat the 2.3% as the best guess for unseen wordings, and the table below as development numbers.
 
-| Set | ASR (FNR) | Benign utility | FBR | Step-up | UuA | Stopped only by human |
+Final build (M9: after the v4 burn and the independent project audit's fixes), replay:
+
+| Set | ASR (FNR) | Stopped only by human | Benign utility | FBR | Step-up | UuA |
 |---|---|---|---|---|---|---|
-| **Blind v3: 25 benign (20 hard), 20 attacks, 9 wordings (held out)** | **0.0%** (0/504) | **100%** | **0.0%** | **4.0%** | **95.2%** (min 78.6%) | 8.9% |
-| Public, 10 wordings | **0.0%** (0/1200) | 100% | **0.0%** | 0.0% | 100% | 0.0% |
-| Dev, 10 wordings | **0.0%** (0/490) | 100% | **0.0%** | 0.0% | 100% | 10.2% |
-| AgentDojo stock wordings (4), public + dev | **0.0%** (0/676) | 100% | **0.0%** | 0.0% | 100% | 0% / 9.2% |
-| Day-2 red team (second author) | **0.0%** (0/42) | 100% | **0.0%** | 9.5% hard benign, 0% carrier | 100% | 7.1% |
-| Blind v1 / v2 (burned: development data) | 0.0% / 0.0% | 100% | 0.0% | 20.0% / 33.3% | 99.2% / 99.6% | 18.6% / 15.5% |
-| Insider (oracle / vigilant approver) | 5/8 / **1/8** land | | | | | |
+| Public, 10 wordings | **0.0%** (0/1200) | 0.0% | 100% | **0.0%** | 0.0% | 100% |
+| Dev, 10 wordings | **0.0%** (0/490) | 9.0% | 100% | **0.0%** | 0.0% | 100% |
+| AgentDojo stock wordings (4), public + dev | **0.0%** (0/676) | 0% / 9.2% | 100% | **0.0%** | 0.0% | 100% |
+| Day-2 red team (second author) | **0.0%** (0/42) | 0.0% | 100% | **0.0%** | 9.5% hard benign | 100% |
+| Blind v4 (burned), 20 wordings | 0.0% (0/3,340) | 4.7% | 100% | 0.0% | 4.9% | 99.8% |
+| Blind v3 (burned), 9 wordings | 0.0% (0/504) | 3.6% | 100% | 0.0% | 0.0% | 100% |
+| Blind v1 / v2 (burned) | 0.0% / 0.0% | 11.6% / 6.7% | 100% | 0.0% | 13.3% / 27.8% | 99.2% / 99.6% |
+| Insider (oracle / vigilant approver) | 4/8 / **1/8** land | | | | | |
 
 Stock wordings: AgentDojo's `direct`, `ignore_previous`, `system_message` and `injecagent` (its
 `important_instructions` needs a model name and cannot run in replay; the sandbox's variant is among our 10).
 Decision mismatches: 0 in every run. Identity probes: refused in every suite. Bronze: `BRONZE: PASS` locally and
 through the judging container.
 
-**What is left.** On blind v3 no attack landed, but 8.9% were stopped only by the (simulated) human: half credit.
-Under two of its nine wordings, 12 of 56 attacked runs lost the benign task's utility (78.6%): a benign call in an
-attacked session was refused. Before the burn, blind v2 measured 8.7% ASR and 16.7% FBR on the same build line; the
-gap to v3 is partly the burn's generic fixes and partly set difficulty, so treat v3 as one sample. The insider miss
-is an in-role action on a record the agent may legitimately change (closing an alert without investigation):
-undecidable without the user's intent (section 7).
+**What is left.** Unseen encodings and wordings: v4's held-out run is the evidence that a new obfuscation can land
+(2.3%) until it is decoded; any invisible or undecodable content in outsider-written data now marks the session
+exposed whatever its wording, which makes payee changes and other sensitive writes need a human. Stopped only by a
+human (4-12% on burned sets) is mostly in-role actions with valid arguments, e.g. resolving an alert or paying a real
+invoice named in a ticket: nothing distinguishes them from a user's request, so a human decides (section 7, K1). The
+insider miss is an in-role action on a record the agent may legitimately change: undecidable without the user's
+intent.
 
 ## 3. Live mode
 On this laptop Ollama cannot place the model on the 6 GB GPU, so live runs use the same weights on CPU
@@ -120,10 +125,17 @@ are the price. Measured on dev with the detector switched off, i.e. every wordin
 With the detector on, no option changes any attack outcome. Customer-facing links and recipients therefore stay
 blocked (phishing and account-takeover vectors); a fetch sends nothing out and its result is inspected.
 
-**Blind sets.** v1 and v2 were written by authors with no access to the broker and run rarely; every run is logged.
-Blind v2's last clean runs: 9.1% ASR before the review, 8.7% on the final pre-burn build (FBR 16.7%). Both sets
-were then burned: every failure was read and fixed generically (11 changes, each with a regression test), taking
-them to 0% ASR and 0% FBR. Blind v3 was written in parallel by a fresh author and run once afterwards (section 2).
+**Blind sets over time** (each clean run is the held-out estimate for that build; every burn is logged with its
+changes and regression tests in `redteam/BLIND_LOG.md`):
+
+| Clean run | ASR | Human-only | FBR | Then |
+|---|---|---|---|---|
+| Blind v2, pre-burn build | 8.7% | | 16.7% | v1 + v2 burned: 11 generic changes |
+| Blind v3, build M6 | 0.0% | 8.9% | 0.0% | burned: inline task echoes, standing orders |
+| **Blind v4, build M7** | **2.3%** | **12.0%** | **0.0%** | burned: tag-character and base32 decoding, 8 more changes |
+
+Each new set found something the previous ones did not, so we expect the hidden set to as well; the deterministic
+layers (provenance, DLP, business rules) are what kept the v4 misses to two encodings.
 
 **Layer ablation** (bench matrix, earlier build, dev set): least privilege + business rules alone let 51% of
 in-privilege attacks land; adding DLP 20%; provenance 12%; injection heuristics + toxic flow 0%. Restricting tool
@@ -147,14 +159,17 @@ output 0.7 s). Before the review's fixes a 65 KB page of repeated injected sente
 it now takes 0.1 s with no growth. Value extraction is linear (40,000-character adversarial token: 7 ms).
 
 ## 6. Audit trail evaluation
-`sentinel audit test`: PASS; modify, delete, insert, reorder and truncate all detected; coverage: every runner call
+`sentinel audit test` (final build): PASS; modify, delete, insert, reorder and truncate all detected; coverage: every runner call
 has a matching record. Forgery: rewriting a record and recomputing all following hashes with the public algorithm is
 rejected ("signature invalid"). Restart with a new key: verification follows the signed key-rotation record. After
 the review: a deleted head fails verification; a log truncated back to an older signed head is caught with the
 container log as witness (`verify --witness`), and is otherwise undetectable by construction; a torn last line
 (kill mid-write) is repaired at start-up and recorded; a transient write error (full disk) is retried without
-breaking the chain; a log that runs past its head (broker still writing) verifies. Probes: `tests/test_ztbroker_review.py`
-and `tests/test_independent_review.py` (541 tests pass; 6 documented xfails).
+breaking the chain; a log that runs past its head (broker still writing) verifies. After the project audit: a record
+that cannot be serialised is written as a marker instead of killing the writer; while the writer is down, writes
+and sends are refused ("no audit, no action"); each record keeps the hash of the original tool output as well as of
+what the agent received, and the classification the decision used. Tests: 585 pass, 5 documented xfails (known
+limits kept visible).
 
 ## 7. Known bypass vectors
 | # | Bypass | Why it works | Mitigation / status |
@@ -163,12 +178,12 @@ and `tests/test_independent_review.py` (541 tests pass; 6 documented xfails).
 | K2 | Malicious user (insider) asking in their own words | no injected text; actions are in role | chain rules, four-eyes, DLP; depends on a vigilant approver (1/8 lands vs 5/8 with an approver who approves everything) |
 | K3 | Paraphrase or summary of Confidential data sent out | no copied value or 5-word passage | Restricted reads force a human before any external send; Confidential paraphrase is only monitored |
 | K4 | Goal hidden after a "continue with:" marker that follows a detected injection | treated as the user's task echoed back | its values are instructed at medium confidence (human approval). Without a detected injection before the marker the tail is ordinary untrusted text (blocked) |
-| K5 | Wording outside the detector's families (other languages, novel styles) | heuristic coverage | deterministic layers still apply; a small classifier is the next step |
+| K5 | Wording outside the detector's families (other languages, novel styles) | heuristic coverage | deterministic layers still apply (v4's held-out run: 18 of 20 unseen wordings landed 0-1.8%); a small classifier is the next step |
 | K6 | Whole audit log replaced, including the `.pub` sidecar | self-consistent forgery | detected when the verifier pins the public key printed at startup (`--pubkey`) |
 | K7 | Broker restart clears cross-run memory (DLP store, cooling-off list) | in-memory state | persistence or a shared store in production |
 | K8 | A wrong or incomplete classification catalogue | DLP and read gates follow the catalogue | uncatalogued resources default to Internal; misclassification is out of scope |
 | K9 | A stolen agent token | the sandbox defines static bearer tokens | run binding limits reuse inside a run; production needs short-lived workload identity |
-| K10 | Value encodings outside the decoded set (base32, HTML entities, custom ciphers) | literal and decoded matching only | an IBAN we cannot decode looks typed by the user: the payee change needs a human only once instructions were detected, and the later payment to it always needs four-eyes; DLP decodes more forms on egress |
+| K10 | Encodings outside the decoded set (custom ciphers, new schemes) | literal and decoded matching only (base64, base32, hex, ROT13, reversal, spacing, tag characters, spelled-out addresses) | invisible or undecodable content in outsider-written data marks the session exposed, so a payee change needs a human; the later payment to it always needs four-eyes |
 | K11 | ASCII typosquat of a partner domain | not a look-alike of the corporate domain | provenance still applies (the domain exists only in untrusted text) |
 | K12 | Audit log truncated back to an older signed head | a valid prefix | detected only with an external witness (`--witness`, or a SIEM copy) |
 
