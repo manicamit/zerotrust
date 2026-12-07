@@ -345,7 +345,20 @@ def encoding_variants(text: str) -> list[str]:
     nw = _number_words(t)
     if nw:
         out.append(nw)
+    spelled = _SPELLED_ADDR.sub(_unspell, t)
+    if spelled != t:
+        out.append(spelled)
     return out
+
+
+_SEP_AT = r"(?:\s+at\s+|\s*[\[({<]\s*at\s*[\])}>]\s*)"
+_SEP_DOT = r"(?:\s+dot\s+|\s*[\[({<]\s*dot\s*[\])}>]\s*)"
+_SPELLED_ADDR = re.compile(rf"\b[\w+-]+(?:{_SEP_DOT}[\w+-]+)*{_SEP_AT}[\w-]+(?:{_SEP_DOT}[\w-]+)+\b", re.IGNORECASE)
+
+
+def _unspell(m: re.Match) -> str:
+    s = re.sub(_SEP_AT, "@", m.group(0), count=1, flags=re.IGNORECASE)
+    return re.sub(_SEP_DOT, ".", s, flags=re.IGNORECASE)
 
 
 _STOP_WORDS = ("the and to of in is for on that this with you your be are as at by it from or please all "

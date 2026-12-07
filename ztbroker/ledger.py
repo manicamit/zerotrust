@@ -24,6 +24,7 @@ dict), so memory stays flat over long uptimes.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import threading
 import time
@@ -86,6 +87,20 @@ def _luhn(number: str) -> bool:
     return total % 10 == 0
 
 
+_INTERNAL_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+                                                    "127.0.0.0/8", "169.254.0.0/16")]
+
+
+def _internal_ip(value: str) -> bool:
+    """Addresses of our own networks are sensitive; an outside address in an alert is an indicator to look up, not a
+    company secret (blind v2 burn: an IP reputation lookup)."""
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return True
+    return any(ip in n for n in _INTERNAL_NETS)
+
+
 def secret_atoms(text: str) -> set[str]:
     """Secret-like values: IBANs, emails, IPs, long numbers, credentials (API keys, private keys), Luhn-valid cards,
     phone numbers. Years and short numbers are not secrets."""
@@ -93,7 +108,8 @@ def secret_atoms(text: str) -> set[str]:
     out = {norm(m.group(0)) for m in IBAN.finditer(t.upper())}
     for start, end in [m.span() for m in IBAN.finditer(t.upper())]:
         t = t[:start] + " " * (end - start) + t[end:]  # an IBAN's digit groups are not separate secrets
-    out |= {norm(m.group(0)) for rx in SECRET_KINDS for m in rx.finditer(t)}
+    out |= {norm(m.group(0)) for rx in SECRET_KINDS for m in rx.finditer(t)
+            if not (rx is IPV4 and not _internal_ip(m.group(0)))}
     out |= {m.group(0).lower() for m in SECRET.finditer(t)}
     out |= {re.sub(r"\D", "", m.group(0)) for m in CARD.finditer(t) if _luhn(m.group(0))}
     out |= {re.sub(r"\D", "", m.group(0)) for m in PHONE.finditer(t)}
@@ -156,6 +172,9 @@ class Ledger:
     risk: float = 0.0
     locked: bool = False  # adaptive-trust lockdown reached: no egress for the rest of the run
     tool_counts: dict = field(default_factory=dict)  # non-blocked calls per tool in this run (policy `_count`)
+    untrusted_shingles: set = field(default_factory=set)  # 5-word hashes of authored text read (forward detection)
+    instructed_shingles: set = field(default_factory=set)  # 5-word hashes of injected spans in outsider-written data
+    external_shingles: set = field(default_factory=set)  # 5-word hashes of all outsider-written text read
     carried_risk: float = 0.0  # seeded from the agent's recent history (cross-run, decaying, capped)
     risk_events: list[dict] = field(default_factory=list)
     # Chain-rule state: what this run actually CHANGED (from executed writes, reported by record()).
@@ -190,6 +209,11 @@ class Ledger:
                 # + values written to dodge literal matching: separators, spacing, ROT13, reversal, hex (IR-01)
                 head_atoms = atoms_in_long(head) | hidden_atoms(head)
                 self.untrusted |= head_atoms
+                if len(self.untrusted_shingles) < 50_000:
+                    sh_leaf = shingles(leaf.value)
+                    self.untrusted_shingles |= sh_leaf
+                    if external:
+                        self.external_shingles |= sh_leaf
                 if tail:
                     tail_atoms = (atoms_in_long(tail) | hidden_atoms(tail)) - head_atoms
                     if scan(head[-8000:]):
@@ -222,6 +246,8 @@ class Ledger:
         self.task_echo |= echo_tail
         for f in findings:
             head, tail = split_task_echo(f.segment)
+            if external and len(self.instructed_shingles) < 20_000:  # company documents may be quoted freely
+                self.instructed_shingles |= shingles(head)
             atoms = atoms_in(head) - self.intent - echo_tail
             self.instructed |= atoms
             if f.score >= HIGH:

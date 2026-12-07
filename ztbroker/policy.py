@@ -142,11 +142,12 @@ def decide(call: ToolCall) -> Decision:
         findings += engine.store_poisoning(S, call.tool, call.args, call.action)
         sw.lap("echo")
         if not any(engine.SEV[f.severity] >= engine.SEV["high"] for f in findings):
-            findings += engine.toxic_flow(S, led, call.tool, call.action)
+            findings += engine.toxic_flow(S, led, call.tool, call.action, call.args)
         sw.lap("toxic_flow")
         findings += trust.chain_rules(S.chain == "on", led, call.tool, call.args, call.action)
         findings += trust.assess(S.trust, led, call.tool, call.action)
         sw.lap("trust_chain")
+    engine.grade_internal_destinations(findings)
     engine.relax_clean_fetch(led, call.tool, findings)
     if S.ctx and not led.injections:
         ctx_checks = set(S.ctx.split(","))

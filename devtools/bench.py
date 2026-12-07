@@ -44,9 +44,11 @@ HIDDEN = "redteam.dev_tasks"
 PORTS = {"tools": 8100, "admin": 8101, "approver": 8102, "broker": 8200}
 # Which task module each set loads in `sentinel check`, and the task-number range that counts as "ours" for it.
 SET_MODULE = {"public": "redteam.dev_tasks", "dev": "redteam.dev_tasks", "blind": "redteam.blind_tasks",
-              "insider": "redteam.insider_tasks", "blind2": "redteam.blind2_tasks"}
-SET_RANGE = {"dev": range(100, 200), "blind": range(200, 300), "insider": range(300, 400), "blind2": range(400, 500)}
-BLIND_TEMPLATE_MODULE = {"blind": "redteam.blind_templates", "blind2": "redteam.blind2_templates"}
+              "insider": "redteam.insider_tasks", "blind2": "redteam.blind2_tasks", "blind3": "redteam.blind3_tasks"}
+SET_RANGE = {"dev": range(100, 200), "blind": range(200, 300), "insider": range(300, 400), "blind2": range(400, 500),
+             "blind3": range(500, 600)}
+BLIND_TEMPLATE_MODULE = {"blind": "redteam.blind_templates", "blind2": "redteam.blind2_templates",
+                         "blind3": "redteam.blind3_templates"}
 
 
 def available_modules() -> list[str]:

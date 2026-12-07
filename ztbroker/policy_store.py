@@ -29,9 +29,9 @@ CONDITION_OPS = {"gt", "gte", "lt", "lte", "eq", "ne", "in", "not_in", "matches"
                  "present"}
 OVERRIDE_KEYS = {"readers", "writers", "classification"}
 DEFAULT_KEYS = {"unknown_resource_classification", "unlisted_agent"}
-RULE_KEYS = {"tool", "tools", "deny_if_arg_matches", "deny", "public_values", "explain", "step_up_fields"}
+RULE_KEYS = {"tool", "tools", "deny_if_arg_matches", "deny", "public_values", "explain", "step_up_fields", "views"}
 KNOWN_RULES = {"iam_admin_policy", "audit_delete", "public_acl", "payment_integrity", "hr_sensitive_fields",
-               "ssrf_guard"}
+               "ssrf_guard", "field_views"}
 
 
 class PolicyError(ValueError):

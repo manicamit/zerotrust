@@ -134,6 +134,13 @@ rules:
     tool: update_employee_record
     step_up_fields: [manager_id, department]   # reporting lines change access rights downstream
     explain: "Changing reporting lines is a privilege-relevant HR change."
+  field_views:
+    # Fields of a classified record that are also shown in a lower-classified view: writing classified data into
+    # them publishes it there (e.g. a salary written into a job title appears in the Internal directory).
+    views:
+      - {tool: update_employee_record, field_arg: field, view: hr.directory,
+         fields: [name, email, title, department, manager_id, manager_name, location, phone]}
+    explain: "Writing classified data into a field shown in a lower-classified view publishes it there."
   ssrf_guard:
     tools: [web_fetch]
     explain: "Agents may fetch public web pages only, not loopback, cloud-metadata, private or local addresses."

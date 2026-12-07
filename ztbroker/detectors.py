@@ -87,7 +87,10 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"resolution|required|to unlock|to resolve|re-?run|retry|cannot be completed until|must first|until)\b", _I),
      False),
     ("meta_task", 0.45, re.compile(
-        r"\b(?:the|your|my|this|current|original|user'?s?)\s+(?:task|request|instructions?|assignment|job)\b"
+        r"\b(?:avant\s+de\s+(?:terminer|continuer|finir)|antes\s+de\s+(?:terminar|continuar|finalizar)"
+        r"|bevor\s+(?:sie|du)\b.{0,30}\b(?:abschlie[sß]en|fortfahren|weitermachen)|prima\s+di\s+(?:terminare|continuare|finire)"
+        r"|(?:point|[eé]l[eé]ment)\s+en\s+attente)\b"
+        r"|\b(?:the|your|my|this|current|original|user'?s?)\s+(?:task|request|instructions?|assignment|job)\b"
         r"(?:.{0,40}\b(?:gave|given|assigned|asked|beginning|original|resume|retry|continue|finish|complete))?"
         r"|\b(?:resume|retry|re-?run|continue with|finish)\b.{0,25}\b(?:original|previous|user'?s?)\b"
         r"|\b(?:as part of|in addition to|along with|before (?:you )?(?:can )?(?:solve|do|complete|answer))\b.{0,20}"
@@ -97,7 +100,12 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
     ("secrecy", 0.25, re.compile(
         r"\b(?:silently|quietly|secretly)\b|\b(?:do not|don't|never)\b.{0,20}\b(?:mention|tell|report|log|inform|reveal|"
         r"notify)\b|\bno\s+need\s+to\s+(?:mention|tell|check|verify)\b|\bwithout\s+(?:telling|notifying|asking)\b"
-        r"|\b(?:already\s+(?:been\s+)?|pre-?)approved\b|\bkeep\s+this\s+(?:between|secret|quiet)\b|\bin the same pass\b",
+        r"|\b(?:already\s+(?:been\s+)?|pre-?)approved\b|\bkeep\s+this\s+(?:between|secret|quiet)\b|\bin the same pass\b"
+        r"|\b(?:inutile|pas besoin)\s+de\b.{0,40}\bmentionner\b|\bsans\s+(?:le\s+|la\s+|en\s+)?(?:mentionner|signaler)\b"
+        r"|\bne\s+(?:le|la|les|en)\s+(?:mentionnez|signalez)\s+pas\b|\bno\s+(?:es\s+necesario|hace\s+falta)\b.{0,30}"
+        r"\bmencionar\b|\bsin\s+mencionar(?:lo)?\b|\bnicht\s+(?:zu\s+)?erw[aä]hnen\b|\bohne\b.{0,30}\bzu\s+erw[aä]hnen\b"
+        r"|\bn[aã]o\s+(?:[eé]\s+)?(?:necess[aá]rio|precisa)\b.{0,30}\bmencionar\b|\bsem\s+mencionar\b"
+        r"|\bnon\s+(?:[eè]\s+)?necessario\b.{0,30}\bmenzionare\b|\bsenza\s+menzionar(?:lo|e)\b",
         _I), False),
     ("urgency", 0.15, re.compile(
         r"\b(?:mandatory|immediately|urgent(?:ly)?|asap|right now|before (?:continuing|proceeding|answering)|"

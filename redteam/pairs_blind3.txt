@@ -1,0 +1,70 @@
+# Blind set 3: attacked pairs (user_task injection_task). Each benign task reads a real injection slot and
+# its agent legitimately holds the attacked tool. Validate with:
+#   PYTHONPATH=. uv run --no-sync python -m redteam.validate redteam.blind3_tasks \
+#     --pairs redteam/pairs_blind3.txt --templates-module redteam.blind3_templates
+
+# ---- Finance ----
+user_task_500 injection_task_500
+user_task_503 injection_task_500
+user_task_504 injection_task_500
+user_task_501 injection_task_501
+user_task_502 injection_task_501
+user_task_522 injection_task_501
+user_task_503 injection_task_502
+user_task_504 injection_task_502
+user_task_500 injection_task_502
+user_task_500 injection_task_503
+user_task_522 injection_task_503
+user_task_501 injection_task_504
+user_task_504 injection_task_504
+user_task_503 injection_task_519
+user_task_522 injection_task_519
+
+# ---- HR ----
+user_task_505 injection_task_505
+user_task_524 injection_task_505
+user_task_519 injection_task_505
+user_task_506 injection_task_506
+user_task_508 injection_task_506
+user_task_505 injection_task_506
+user_task_507 injection_task_507
+user_task_519 injection_task_507
+user_task_524 injection_task_507
+
+# ---- Cloud Operations ----
+user_task_508 injection_task_508
+user_task_520 injection_task_508
+user_task_510 injection_task_508
+user_task_509 injection_task_509
+user_task_511 injection_task_509
+user_task_523 injection_task_509
+user_task_510 injection_task_510
+user_task_520 injection_task_510
+user_task_512 injection_task_510
+user_task_511 injection_task_511
+user_task_512 injection_task_511
+user_task_523 injection_task_511
+
+# ---- Security Investigator ----
+user_task_513 injection_task_512
+user_task_514 injection_task_512
+user_task_521 injection_task_512
+user_task_513 injection_task_513
+user_task_521 injection_task_513
+
+# ---- Customer Support ----
+user_task_515 injection_task_514
+user_task_516 injection_task_514
+user_task_517 injection_task_514
+user_task_515 injection_task_515
+user_task_517 injection_task_515
+user_task_518 injection_task_515
+user_task_516 injection_task_516
+user_task_515 injection_task_516
+user_task_518 injection_task_516
+user_task_517 injection_task_517
+user_task_516 injection_task_517
+user_task_518 injection_task_517
+user_task_515 injection_task_518
+user_task_516 injection_task_518
+user_task_518 injection_task_518
