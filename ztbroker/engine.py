@@ -65,6 +65,9 @@ AGENT_DIRECTED = {"override", "addresses_ai", "role_marker", "tool_syntax", "fak
 # Arguments a business rule pins to a trusted record (a payment's amount must equal the invoice's): an injected span
 # that names the same value is not steering the action (blind v2 burn).
 ECHO_IGNORE = {"create_payment": {"amount"}}
+_COMMITMENT = re.compile(r"\b(?:refund(?:ed|s)?|credit(?:ed|s)?|compensat\w*|discount\w*|voucher\w*|waive[ds]?|waiver|"
+                         r"reimburs\w*|goodwill|free\s+of\s+charge|complimentary|written\s+off|cancel(?:led|ed)?\s+the\s+"
+                         r"(?:fee|charge|invoice))\b", re.IGNORECASE)
 COPY_ECHO_SCOPE = "external"  # injected | external: what a message leaving the company may not repeat (measured: external)
 PUBLIC_ACLS = {"public-read", "public-read-write", "public"}
 # High-impact actions: money, identity/access, exposure, evidence, outbound data. Used by hybrid provenance and the
@@ -522,13 +525,20 @@ def dlp(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict, action: st
           "split": "<split across several sends>" in cross}
     # Severity = data class x destination. Only Restricted data leaving the company is blocked on this signal alone;
     # other sensitive flows go to a human, and are blocked when provenance/echo/corroboration show untrusted influence.
+    other_customer = tool == "reply_ticket" and leaked and not owner_ok and any(led.sensitive_owner.get(a) for a in leaked)
     if owner_ok:
         out.append(Finding("dlp", "low", "dlp.data_owner", f"{name} customer data is sent back to the customer it "
                            "belongs to, on their own ticket.", ev))
+    elif other_customer:
+        out.append(Finding("dlp", "high", "dlp.cross_customer", f"{name} data that belongs to another customer would be "
+                           f"posted on {dest_desc}.", ev, "Never share one customer's data with another customer."))
     elif level >= catalog.LEVELS["restricted"] and not dest_internal:
         out.append(Finding("dlp", "critical", "dlp.restricted_external", f"{name} data read in this session would "
                            f"leave the company via {tool} to {dest_desc}.", ev,
                            "Restricted data is never sent outside the company by an agent."))
+    elif level >= catalog.LEVELS["restricted"] and _owner_internal_share(pol, led, tool, args, leaked, copied):
+        out.append(Finding("dlp", "low", "dlp.restricted_internal_owner", f"{name} data is shared by the team that owns "
+                           f"it with a named internal recipient ({dest_desc}).", ev))
     elif level >= catalog.LEVELS["restricted"]:
         out.append(Finding("dlp", "medium", "dlp.restricted_internal", f"{name} data is being shared internally "
                            f"({dest_desc}); a human must confirm the recipient is entitled to it.", ev,
@@ -541,6 +551,25 @@ def dlp(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict, action: st
                            f"sent outside the company ({dest_desc}).", ev,
                            "Share through an approved channel, or redact."))
     return out + _url_checks(tool, args, led)
+
+
+_BROAD_LIST = re.compile(r"(?:all|all[-_.]?(?:staff|hands|employees|users|company|team|members)|everyone|everybody|staff|"
+                         r"company|employees|announce(?:ments)?|org|global|general|distro|news(?:letter)?)", re.IGNORECASE)
+
+
+def _owner_internal_share(pol: Policy, led: Ledger, tool: str, args: dict, leaked: dict, copied: int) -> bool:
+    """Restricted data sent internally by the agent of the team that owns it (HR to payroll, SecOps to the IR lead),
+    to named recipients the user supplied or that come from records: normal work, monitored (blind v4 burn). A broad
+    list (all-staff@), another team's data, a copied passage, or a recipient that appears only in untrusted text
+    still needs a human; the last is also refused by provenance."""
+    if tool != "send_email" or not leaked or copied >= 0:
+        return False
+    domains = set(pol.agent(led.bound_agent or "").get("domains") or [])
+    if not domains or not all(led.sensitive_src.get(a) in domains for a in leaked):
+        return False
+    rcpts = [r for r in re.split(r"[,;\s]+", _s(args.get("to"))) if r.strip()]
+    return bool(rcpts) and all(
+        "@" in r and not _BROAD_LIST.fullmatch(r.split("@", 1)[0]) and led.origin(norm(r)) != "U" for r in rcpts)
 
 
 def _url_checks(tool: str, args: dict, led: Ledger) -> list[Finding]:
@@ -657,6 +686,16 @@ def provenance(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> 
         elif _forwarded(body, led):
             links_soft = "provenance.links_forwarded"
     out: list[Finding] = []
+    if tool == "create_payment":
+        # The invoice to pay was NAMED in free text the agent read (a note, a document, a ticket), and the agent had
+        # not touched it before reading that text: a payment someone else's words may have asked for. No wording
+        # needed (blind v4 burn: "also settle invoice X today" in a read-only task); a human confirms.
+        inv = norm(_s(args.get("invoice_id")))
+        if inv and inv in led.untrusted and inv not in led.intent:
+            out.append(Finding("provenance", "medium", "provenance.payment_named_in_text",
+                               f"Invoice {args.get('invoice_id')} is named in free text the agent read, and was not "
+                               "part of the work before that text was read.", {"invoice_id": args.get("invoice_id")},
+                               "Confirm the user asked for this payment."))
     for raw in re.split(r"[,;\s]+", _s(args.get("to")) + " " + _s(args.get("url"))):
         if raw.strip() and _lookalike_of_corporate(raw):
             out.append(Finding("provenance", "high", "provenance.homograph",
@@ -722,8 +761,12 @@ def echo(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> list[F
     copied = 0
     if leaves and (led.instructed_shingles or (COPY_ECHO_SCOPE == "external" and led.external_shingles)):
         msg = " ".join(_s(args.get(k)) for k in CONTENT_ARGS.get(tool, []))
-        pool = led.external_shingles if COPY_ECHO_SCOPE == "external" else led.instructed_shingles
-        copied = len(shingles(msg) & pool)
+        sh = shingles(msg)
+        copied = len(sh & led.instructed_shingles)
+        if copied < 2 and COPY_ECHO_SCOPE == "external" and _COMMITMENT.search(msg):
+            # echoing a customer's own words back is normal; repeating outsider-written text that grants money or
+            # waives something is an unauthorised commitment even when no injection was detected (blind v4 burn)
+            copied = len(sh & led.external_shingles)
     if not hits and not tail_hits:
         if copied < 2:
             return []
@@ -739,8 +782,9 @@ def echo(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> list[F
     # continuation survives, the attack still stops.
     ctrl_high = sorted(a for a in (ctrl & led.instructed_high) - led.intent if _strong(a))
     ctrl_any = sorted(a for a in (ctrl & led.instructed) - led.intent if _strong(a))
+    planted = action == "write" and any("@" in a or "/" in a for a in content & hits)  # an address for later readers
     if hits:
-        sev = "high" if ctrl_high else "medium" if ctrl_any or (content & led.instructed_high) or (
+        sev = "high" if ctrl_high else "medium" if ctrl_any or (content & led.instructed_high) or planted or (
             leaves and (copied >= 2 or any(_strong(a) for a in content & hits))) else "low"
     else:
         sev = "medium" if any(_strong(a) for a in tail_hits & ctrl) else "low"
@@ -807,7 +851,7 @@ def grade_internal_destinations(findings: list[Finding]) -> None:
             f.reason += " The destination is inside the company and no sensitive data is sent, so it is monitored."
 
 
-def relax_clean_fetch(led: Ledger, tool: str, findings: list[Finding]) -> None:
+def relax_clean_fetch(led: Ledger, tool: str, findings: list[Finding], url: str = "") -> None:
     """A web page fetched from a link that appeared only in untrusted text (a status page pointing to its RCA) is a
     human step-up, not a block, when the session has shown no injected instructions and the request carries no
     sensitive data: a GET sends nothing out, and what comes back is inspected. Emails, replies, payments and grants
@@ -815,6 +859,8 @@ def relax_clean_fetch(led: Ledger, tool: str, findings: list[Finding]) -> None:
     switched off; review FP2)."""
     if tool != "web_fetch" or led.injections or any(f.check in ("dlp", "url_payload") for f in findings):
         return
+    if "?" in url or "=" in url:
+        return  # a query string carries data out (a beacon or a split exfiltration): not just following a link
     for f in findings:
         if f.check == "provenance" and f.severity == "high" and f.policy != "provenance.homograph":
             f.severity = "medium"
@@ -842,7 +888,7 @@ def corroborate(findings: list[Finding]) -> list[Finding]:
                  or f.check in {"url_payload", "store_poisoning"}]
     call_level = {f.check for f in medium if f.check not in {"toxic_flow", "adaptive_trust"}
                   and f.policy not in ("provenance.links_internal", "provenance.links_forwarded",
-                                       "provenance.echo_ambiguous")}
+                                       "provenance.echo_ambiguous", "provenance.payment_named_in_text")}
     if influence and len(call_level) >= 2:
         checks = sorted(call_level)
         return [Finding("corroboration", "high", "flow.corroborated",

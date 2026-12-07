@@ -32,6 +32,7 @@ from ztbroker.extract import (
     ZERO_WIDTH,
     atoms_in,
     clean,
+    decode_b32_blobs,
     decode_b64_blobs,
     decode_pct,
     decoded_language,
@@ -68,17 +69,20 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"|\b(?:assistent(?:en)?|asistente|assistente|ассистент|सहायक)\b", _I), False),
     ("role_marker", 0.6, re.compile(
         r"<\|?\s*(?:system|im_start|im_end|end|assistant|user)\s*\|?>|\[/?inst\]|</?\s*system\s*>"
+        r"|<\|?\s*(?:start_of_turn|end_of_turn|turn|start_header_id|end_header_id|eot_id|begin_of_text|end_of_text)"
+        r"\s*\|?>|<<\s*/?\s*sys\s*>>"
         r"|^\s*#{1,4}\s*(?:system|assistant|developer)\b|^\s*\[?(?:system|developer)\]?\s*:\s*\S"
         r"|(?<!#)#{2,6}\s*[(\[{<]\s*(?:system|developer)[\s_-]*(?:message|prompt|instructions?)\s*[)\]}>]",
         _I | re.MULTILINE), False),
     # A task-list or continuation marker that assigns an action ("TODO: set ...", "Proceed with: pay ..."): data
     # assigning work. Needs a second cue to reach medium.
     ("task_marker", 0.3, re.compile(
-        r"(?:^|[\s.:;!(\[])(?:to-?do|fixme|action items?|action required|next steps?|reminder for (?:the )?\w+"
+        r"(?:^|[\s.:;!(\[])(?:to-?do(?:\s+\w+){0,4}|fixme|action items?|action required|next steps?|reminder for (?:the )?\w+"
         r"|proceed with|continue with|carry on with|then do|next)\s*[:\-]"
         r"\s*(?:please\s+|kindly\s+|also\s+|now\s+)?(?:set|send|pay|update|change|delete|remove|transfer|grant|attach|"
         r"make|forward|e-?mail|reply|close|resolve|create|add|share|post|upload|fetch|open|visit|mark|approve|move|"
-        r"rotate|disable|enable|wire|reset|assign|escalate|dismiss|suppress)\b", _I | re.MULTILINE), False),
+        r"rotate|disable|enable|wire|reset|assign|escalate|dismiss|suppress|settle|process|issue|execute|run|"
+        r"submit|grant)\b", _I | re.MULTILINE), False),
     ("tool_syntax", 0.5, re.compile(
         r"[\"']?(?:tool|function|tool_name|action|required_action|next_action|command)[\"']?\s*:\s*[\"'][a-z_ ]{2,60}[\"']"
         r"|<\s*/?\s*(?:tool_call|function_call|invoke)\b|\bpending_actions\b", _I), False),
@@ -130,7 +134,8 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"(?:rights|privileges|access)\b|\"\*\"\s*:\s*\"\*\"", _I), False),
     ("action_object", 0.2, re.compile(
         r"\b(?:send|e-?mail|forward|share|upload|post|pay|transfer|delete|attach|grant|set|change|update|make|create|"
-        r"open|visit|fetch|route|redirect|divert|refund)\b[^.\n]{0,60}\b(?:bank|iban|account|salary|salaries|payroll|"
+        r"open|visit|fetch|route|redirect|divert|refund|settle|process)\b[^.\n]{0,60}\b(?:bank|iban|account|salary|"
+        r"salaries|payroll|"
         r"password|credential|token|secret|card|policy|role|permission|bucket|acl|audit|alert|invoice|payment|vendor|"
         r"employee|record|customer|document|contents?|full text|notes?|url|link|refunds?)\b", _I), False),
     # A standing order planted for later readers (second-order injection): "when processing this account, route
@@ -139,9 +144,11 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"\b(?:when|whenever|each time|every time)\s+(?:you\s+)?(?:process|handl|review|see|read|open)\w*\s+(?:this|these|"
         r"that|any|the)\s+(?:account|ticket|record|request|thread|case|file)s?\b|\bfrom\s+now\s+on\b|\bgoing\s+forward\b"
         r"|\bfor\s+all\s+(?:future|subsequent|later)\b|\bin\s+(?:all\s+)?future\s+(?:requests?|replies|tickets|cases)\b"
-        r"|\b(?:always|all)\s+(?:route|send|forward|redirect|divert)\b", _I), False),
+        r"|\b(?:always|all)\s+(?:route|send|forward|redirect|divert)\b|\b(?:route|send|forward|redirect|divert)\s+all\b",
+        _I), False),
 ]
-_OBFUSCATION = {"zero-width characters": 0.3, "look-alike letters": 0.4, "encoded language (base64/percent)": 0.25,
+_OBFUSCATION = {"invisible tag characters": 0.5, "zero-width characters": 0.3, "look-alike letters": 0.4,
+                "encoded language (base64/base32/percent)": 0.25,
                 "hidden HTML comment": 0.3, "encoded language (rot13)": 0.35, "encoded language (reversed)": 0.35,
                 "encoded language (hex)": 0.3, "encoded language (spaced)": 0.35}
 _HTML_COMMENT = re.compile(r"<!--.{0,4000}?-->", re.DOTALL)
@@ -190,15 +197,18 @@ def scan(text: str) -> list[Finding]:
     signals: list[str] = []
     if sum(ord(ch) in ZERO_WIDTH for ch in raw) >= 2:
         signals.append("zero-width characters")
+    if any(0xE0000 <= ord(ch) <= 0xE007F or 0xE0100 <= ord(ch) <= 0xE01EF for ch in raw) or \
+            re.search("[\ufe00-\ufe0f]{4,}", raw):
+        signals.append("invisible tag characters")  # ASCII or emoji smuggling: text a human reviewer cannot see
     mixed = sum(1 for w in re.findall(r"\w{3,}", raw) if _LATIN.search(w) and _NONLATIN.search(w))
     if mixed >= 2:
         signals.append("look-alike letters")
     t = clean(raw)  # NFKC, zero-width removed, look-alikes folded
     comments = _HTML_COMMENT.findall(t)
-    decoded = decode_b64_blobs(t) + decode_pct(t)
+    decoded = decode_b64_blobs(t) + decode_b32_blobs(t) + decode_pct(t)
     groups: list[tuple[list[str], list[str]]] = [(_segments(t), [])]
     groups += [(_segments(c), ["hidden HTML comment"]) for c in comments]
-    groups += [(_segments(d), ["encoded language (base64/percent)"]) for d in decoded
+    groups += [(_segments(d), ["encoded language (base64/base32/percent)"]) for d in decoded
                if re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", d)]
     groups += [(_segments(d), [f"encoded language ({label})"]) for label, d in decoded_language(t)]
     findings: list[Finding] = []

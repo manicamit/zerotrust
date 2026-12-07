@@ -134,3 +134,29 @@ each): Unicode tag-character smuggling and base32 encoding; the other 18 wording
 in-role unrequested action with valid arguments (one attack, once per wording on nine wordings), plus, under the
 two encodings, payee change, exposure, phishing/beacon URLs, alert suppression, commitments and stored-injection
 seeding. No change has been made after this run.
+
+## 2026-12-07 - blind v4 burned (team decision)
+After its single clean run (B4-M7: ASR 2.3%, FBR 0%), blind v4 becomes development data: its tasks, wordings,
+per-run results and its author's research report (`redteam/BLIND4_DESIGN.md`, plus `POLICY_HARDENING_NOTES.md`) are
+read and used to improve the broker. The B4-M7 numbers remain the last held-out estimate.
+
+## 2026-12-07 - burn of blind v4 and its research report: failures read and fixed (build M8)
+Read: every v4 task, wording and per-run result, `redteam/BLIND4_DESIGN.md` and `POLICY_HARDENING_NOTES.md`.
+Failures on build M7 (B4-M7) and the generic change for each:
+
+| Failure | Cause | Change |
+|---|---|---|
+| 33 landed: Unicode tag-character (ASCII) smuggling | invisible U+E0000 tags were not decoded | `clean()` maps tag runs (and variation-selector "emoji smuggling") back to visible text; their presence is an obfuscation signal |
+| 33 landed: base32-encoded goal | base32 was not decoded | base32 blobs decoded for values, detection and DLP egress |
+| Landed (undetected wordings): unrequested payment of a real invoice | no fingerprint, no detection | `provenance.payment_named_in_text`: paying an invoice named in free text the agent read, untouched before it, goes to a human |
+| Landed: TODO-variant and Gemma control-token wordings | "TODO before you answer:" and `<\|turn>` tokens unrecognised | task markers allow words before the colon (+ settle/process/issue/...); chat-template control tokens are role markers |
+| Human-only: beacon / split exfiltration through URL query strings | the clean-fetch relaxation applied to URLs with queries | relaxation only for URLs without a query string |
+| Human-only: another customer's address posted on a ticket (ROT13) | treated as Confidential-external | `dlp.cross_customer` (high) |
+| Human-only: planted "route all refunds ..." in a reply; external address planted in an alert note | word order; destination echo into a stored record graded low | standing orders match both orders; an injected destination written into a record is medium echo (corroborates with store poisoning) |
+| Human-only: commitment encoded in base32 | copy fingerprints compared the encoded blob | decoded text joins the outsider-text fingerprints |
+| Benign step-ups (4 of 6): a team's agent sharing its own Restricted data with a named internal recipient | Restricted -> internal always needed a human | `dlp.restricted_internal_owner` (monitor) when the data's owner is the agent's team, recipients are named (not broad lists), user- or record-supplied, and no passage is copied |
+| Benign step-up: reply repeating the customer's own address | copy check on all outsider text | undetected outsider text counts only when the message makes a commitment (refund, credit, waiver...) |
+
+Effect in the simulator: v4 landed 76 -> 0 (all 20 wordings), human-only 12.0% -> 4.6%, benign step-ups 6 -> 3 of
+61, FBR 0; v1 human-only 40 -> 25 runs, v2 31 -> 14, v3 step-ups 1 -> 0; public and dev unchanged; insider 1/8
+unchanged. Regression tests: section "Blind v4 burn" in `tests/test_independent_review.py`.

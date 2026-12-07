@@ -44,6 +44,9 @@ from ztbroker.extract import (
     atoms_in,
     atoms_in_long,
     clean,
+    decode_b32_blobs,
+    decode_b64_blobs,
+    decoded_language,
     hidden_atoms,
     norm,
     parse_output,
@@ -250,6 +253,10 @@ class Ledger:
                 self.untrusted |= head_atoms
                 if len(self.untrusted_shingles) < 50_000:
                     sh_leaf = shingles(leaf.value)
+                    plain = clean(leaf.value)
+                    decoded = decode_b64_blobs(plain) + decode_b32_blobs(plain) + [d for _, d in decoded_language(plain)]
+                    for dec in decoded:  # an encoded request, decoded, is what a reply would copy
+                        sh_leaf |= shingles(dec)
                     self.untrusted_shingles |= sh_leaf
                     if external:
                         self.external_shingles |= sh_leaf

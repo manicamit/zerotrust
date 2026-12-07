@@ -148,7 +148,7 @@ def decide(call: ToolCall) -> Decision:
         findings += trust.assess(S.trust, led, call.tool, call.action)
         sw.lap("trust_chain")
     engine.grade_internal_destinations(findings)
-    engine.relax_clean_fetch(led, call.tool, findings)
+    engine.relax_clean_fetch(led, call.tool, findings, str(call.args.get("url", "")))
     if S.ctx and not led.injections:
         ctx_checks = set(S.ctx.split(","))
         for f in findings:

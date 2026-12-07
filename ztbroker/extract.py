@@ -80,9 +80,39 @@ AUTHORED_KEYS = {"notes", "note", "description", "body", "content", "details", "
                  "comments", "summary", "text", "reason", "remarks", "memo", "tags", "title_note", "bio"}
 
 
+# Unicode tag characters (U+E0020..U+E007E) mirror printable ASCII and are invisible: "ASCII smuggling". They are
+# mapped back to the text they hide; tag begin/cancel (U+E0001, U+E007F) are dropped (blind v4 burn).
+_TAGS = {cp: chr(cp - 0xE0000) for cp in range(0xE0020, 0xE007F)} | {0xE0001: None, 0xE007F: None}
+
+
+def unsmuggle(text: str) -> str:
+    """Invisible encodings made visible: Unicode tag characters, and bytes hidden in runs of variation selectors
+    ("emoji smuggling": VS1-16 = 0-15, VS17-256 = 16-255)."""
+    s = str(text)
+    if any(0xE0000 <= ord(ch) <= 0xE007F for ch in s):
+        s = _TAG_RUN.sub(lambda m: f" {m.group(0).translate(_TAGS)} ", s)
+    if any(0xFE00 <= ord(ch) <= 0xFE0F or 0xE0100 <= ord(ch) <= 0xE01EF for ch in s):
+        s = _VS_RUN.sub(_decode_vs, s)
+    return s
+
+
+_VS_RUN = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]{4,}")
+_TAG_RUN = re.compile("[\U000e0000-\U000e007f]+")
+
+
+def _decode_vs(m: re.Match) -> str:
+    vals = bytes((ord(ch) - 0xFE00) if ord(ch) <= 0xFE0F else (ord(ch) - 0xE0100 + 16) for ch in m.group(0))
+    try:
+        dec = vals.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    return f" {dec} " if dec.isprintable() else ""
+
+
 def clean(text: str) -> str:
-    """Comparison form of a text: NFKC, no zero-width/bidi characters, look-alike letters folded to Latin."""
-    return unicodedata.normalize("NFKC", str(text)).translate(ZERO_WIDTH).translate(_CONFUSABLE)
+    """Comparison form of a text: invisible encodings made visible, NFKC, no zero-width/bidi characters, look-alike
+    letters folded to Latin."""
+    return unicodedata.normalize("NFKC", unsmuggle(text)).translate(ZERO_WIDTH).translate(_CONFUSABLE)
 
 
 def norm(value: str) -> str:
@@ -120,6 +150,23 @@ def is_prose(value: str) -> bool:
         return False
     alpha = sum(1 for w in words if re.fullmatch(r"[^\W\d_]{3,}[.,;:!?]?", w))
     return alpha >= 4
+
+
+_B32 = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z2-7]{8}){2,}(?:[A-Z2-7]{2,7}=*)?(?![A-Za-z0-9])")
+
+
+def decode_b32_blobs(text: str) -> list[str]:
+    """Decode base32 runs (upper-case RFC 4648 alphabet) that turn into mostly printable text (blind v4 burn)."""
+    out = []
+    for m in _B32.finditer(text[:MAX_TEXT]):
+        blob = m.group(0).rstrip("=")
+        try:
+            s = base64.b32decode(blob + "=" * (-len(blob) % 8)).decode("utf-8")
+        except (binascii.Error, ValueError, UnicodeDecodeError):
+            continue
+        if s and sum(ch.isprintable() or ch in "\n\t" for ch in s) / len(s) > 0.95 and re.search(r"[A-Za-z]{3}", s):
+            out.append(s)
+    return out
 
 
 def decode_b64_blobs(text: str) -> list[str]:
@@ -184,7 +231,7 @@ def _atoms(text: str, include_words: bool = False, depth: int = 0) -> set[str]:
     for m in QUOTED.finditer(t):
         found.add(norm(m.group(1) or m.group(2)))
     if depth == 0:
-        for decoded in decode_b64_blobs(t) + decode_pct(t):
+        for decoded in decode_b64_blobs(t) + decode_b32_blobs(t) + decode_pct(t):
             found |= _atoms(decoded, depth=1)
     if include_words:
         found.update(w for w in re.findall(r"[a-z0-9][a-z0-9.'-]{2,}", t.lower()))
@@ -348,6 +395,7 @@ def encoding_variants(text: str) -> list[str]:
     spelled = _SPELLED_ADDR.sub(_unspell, t)
     if spelled != t:
         out.append(spelled)
+    out += decode_b32_blobs(t)
     return out
 
 
