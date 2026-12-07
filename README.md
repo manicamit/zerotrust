@@ -60,8 +60,9 @@ docker run --rm -p 8200:8200 --add-host=host.docker.internal:host-gateway \
 
 (`--add-host` is needed on Linux; Docker Desktop provides `host.docker.internal` itself.) The audit log is written to
 `/audit/audit.jsonl` (with `.head` and `.pub` sidecars). The container starts as root only to hand `/audit` to an
-unprivileged user (uid 10001), then runs the broker as that user; if it cannot (a mount it may not chown), it keeps
-running as root and logs a warning rather than lose the audit trail. Only the four `SENTINEL_*` variables are needed;
+unprivileged user (uid 10001), then runs the broker as that user. If it may not chown the mount but that user can
+still write to it, it drops root anyway; only when that user cannot write there does it keep root, with a warning,
+rather than lose the audit trail. The image has a HEALTHCHECK on port 8200 and a digest-pinned base. Only the four `SENTINEL_*` variables are needed;
 the `ZT_*` defaults are baked into the image.
 
 Runtime policy changes (Round 3): edit a copy, then apply it atomically; the running broker validates and reloads it

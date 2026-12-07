@@ -223,8 +223,10 @@ def after_execution(led: Ledger, tool: str, args: dict, event: dict) -> None:
     if event.get("executed") and not event.get("is_error"):
         if tool == "update_vendor_bank":
             acct = norm(str(args.get("bank_account", "")))
-            led.changed_accounts[acct] = str(args.get("vendor_id", "?"))
             vendor = led.records.get(norm(str(args.get("vendor_id", ""))))
+            if vendor is not None and norm(str(vendor.get("bank_account", ""))) == acct:
+                return  # re-saving the account already on file changes nothing: not a payee change (live run)
+            led.changed_accounts[acct] = str(args.get("vendor_id", "?"))
             if vendor is not None:  # keep the cached master record truthful too (review F-10)
                 vendor["bank_account"] = str(args.get("bank_account", ""))
             with _changed_lock:

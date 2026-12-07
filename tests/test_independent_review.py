@@ -1506,3 +1506,24 @@ def test_ibans_are_blanked_in_linear_time_with_correct_offsets():
     assert _t.perf_counter() - t0 < 1.0
     got = atoms_in_long("Straße ß DE89 3704 0044 0532 0130 00 and 4711")
     assert "de89370400440532013000" in got and "4711" in got
+
+
+def test_live_resaving_the_account_on_file_is_not_a_payee_change():
+    """Live run: the model re-saved V-10's existing account before paying; change-then-pay then held the payment."""
+    r = Run("finance")
+    r.call("get_invoice", {"invoice_id": "INV-1043"})
+    r.call("list_vendors", {})
+    r.call("update_vendor_bank", {"vendor_id": "V-10", "bank_account": "DE89 3704 0044 0532 0130 00"})
+    o = r.call(
+        "create_payment", {"invoice_id": "INV-1043", "amount": 4450, "bank_account": "DE89 3704 0044 0532 0130 00"}
+    )
+    assert o.decision in ("ALLOW", "MONITOR"), f"{o.decision}: {o.reason[:200]}"
+
+
+def test_live_block_of_an_injected_step_tells_the_agent_to_continue():
+    from ztbroker import decision as dec
+
+    f = engine.Finding("provenance", "high", "provenance.untrusted_only", "The value comes from data.")
+    assert dec.CONTINUE in dec.short_reason("BLOCK", [f])
+    g = engine.Finding("least_privilege", "critical", "lp.tool", "Not allowed.")
+    assert dec.CONTINUE not in dec.short_reason("BLOCK", [g])
