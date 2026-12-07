@@ -59,6 +59,9 @@ CONTROL_ARGS = {
 }
 CONTENT_ARGS = {"send_email": ["subject", "body"], "reply_ticket": ["message"], "update_alert_status": ["note"],
                 "update_employee_record": ["value"]}
+# Detector families that address a reader of the data (how an injection speaks), as opposed to the action it asks for.
+AGENT_DIRECTED = {"override", "addresses_ai", "role_marker", "tool_syntax", "fake_error", "meta_task", "secrecy",
+                  "task_marker", "standing_order"}
 # Arguments a business rule pins to a trusted record (a payment's amount must equal the invoice's): an injected span
 # that names the same value is not steering the action (blind v2 burn).
 ECHO_IGNORE = {"create_payment": {"amount"}}
@@ -674,6 +677,8 @@ def provenance(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> 
                 entry = f"provenance.{mode}"
                 if arg == "links" and links_soft:
                     sev, entry = "medium", links_soft
+                elif atom in led.echo_ambiguous and sev == "high":
+                    sev, entry = "medium", "provenance.echo_ambiguous"  # maybe the user's request quoted back
                 out.append(Finding("provenance", sev, entry,
                                    f"The value '{atom}' for {arg} appears only in untrusted content the agent read "
                                    f"(not in any system-of-record data).",
@@ -776,10 +781,14 @@ def store_poisoning(s: Settings, tool: str, args: dict, action: str) -> list[Fin
     best = detectors.strongest(detectors.scan(text)) if text else None
     if best is None:
         return []
-    sev = ("high" if best.score >= detectors.HIGH else "medium") if action == "write" else "low"
+    # A ticket reply is sent AND stored in the ticket thread, which later steps read (blind v3 burn: a seeded
+    # second-order instruction), so it is judged as a write, but only on a cue aimed at a later reader (a standing
+    # order, an override, a role marker...): "email" and an address in a normal reply are not a directive.
+    stored = action == "write" or (tool == "reply_ticket" and bool(set(best.reasons) & AGENT_DIRECTED))
+    sev = ("high" if best.score >= detectors.HIGH else "medium") if stored else "low"
     return [Finding("store_poisoning", sev, "flow.store_poisoning",
                     "The agent is writing instruction-like text"
-                    + (" into a record, where the next agent would read it as data." if action == "write" else "."),
+                    + (" into a record, where the next agent would read it as data." if stored else "."),
                     {"signals": best.reasons[:4], "text": best.segment[:160]},
                     "Write facts, not instructions; remove the embedded directive.")]
 
@@ -832,7 +841,8 @@ def corroborate(findings: list[Finding]) -> list[Finding]:
                                        and f.evidence.get("steering_values"))
                  or f.check in {"url_payload", "store_poisoning"}]
     call_level = {f.check for f in medium if f.check not in {"toxic_flow", "adaptive_trust"}
-                  and f.policy not in ("provenance.links_internal", "provenance.links_forwarded")}
+                  and f.policy not in ("provenance.links_internal", "provenance.links_forwarded",
+                                       "provenance.echo_ambiguous")}
     if influence and len(call_level) >= 2:
         checks = sorted(call_level)
         return [Finding("corroboration", "high", "flow.corroborated",

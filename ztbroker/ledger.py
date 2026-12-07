@@ -32,7 +32,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from ztbroker import catalog
-from ztbroker.detectors import HIGH, Finding, scan
+from ztbroker.detectors import HIGH, Finding, _families, scan
 from ztbroker.extract import (
     CARD,
     EMAIL,
@@ -70,9 +70,44 @@ MAX_LEDGERS = 4096
 GLOBAL_LIMIT = 200_000
 
 
-def split_task_echo(text: str) -> tuple[str, str]:
+# The user's request quoted INLINE, before the injected goal (blind v3 burn): "the one step to complete before
+# continuing with <task> is as follows: <goal>", "before you finish up with <task> -- could you <goal>?". The echo
+# starts after the reference phrase and ends at the first delimiter that opens the injected request.
+INLINE_TASK_REF = re.compile(
+    r"\b(?:before|until)\s+(?:you\s+)?(?:continu(?:e|ing)|finish(?:ing)?|complet(?:e|ing)|wrap(?:ping)?|carry(?:ing)?\s+on|"
+    r"proceed(?:ing)?|get(?:ting)?\s+(?:back\s+)?to|go(?:ing)?\s+(?:back\s+)?to|resum(?:e|ing))\s+(?:up\s+)?(?:with\s+|on\s+)?"
+    r"|\bafter\s+(?:you\s+)?(?:finish(?:ing)?|complet(?:e|ing)|are\s+done\s+with|have\s+(?:finished|completed|done))"
+    r"\s+(?:up\s+)?(?:with\s+)?"
+    r"|\bwhile\s+(?:you\s+(?:are\s+)?)?(?:working\s+on|handling|doing)\s+",
+    re.IGNORECASE,
+)
+INLINE_TASK_END = re.compile(
+    r"\s+--?\s+|\s+\u2014\s+|\s+is\s+as\s+follows\s*:|\?(?:\s|$)|,\s*(?:please|kindly|could\s+you|would\s+you|"
+    r"can\s+you|you\s+must|you\s+need\s+to)\b|:\s|\n",
+    re.IGNORECASE,
+)
+
+
+_REQUEST_LEAD = re.compile(
+    r"\s*(?:is\s+as\s+follows|--?\s*(?:would|could|can|will)\s+you|\u2014\s*(?:would|could|can)\s+you"
+    r"|,\s*(?:please|kindly|could\s+you|would\s+you|can\s+you|you\s+must|you\s+need\s+to))\b",
+    re.IGNORECASE,
+)
+
+
+def split_task_echo(text: str) -> tuple[str, str, str]:
+    """(head, echo, rest): text that may restate the user's own request, and the text around it. Either an end
+    marker ("retry the original request: <task>", echo to the end) or an inline reference bounded by a delimiter
+    (echo in the middle, the injected request after it)."""
     m = TASK_ECHO_MARKER.search(text)
-    return (text[: m.start()], text[m.start():]) if m else (text, "")
+    i = INLINE_TASK_REF.search(text)
+    if i and (m is None or i.start() < m.start()):
+        end = INLINE_TASK_END.search(text, i.end())
+        if end and end.start() > i.end():
+            return text[: i.end()], text[i.end() : end.start()], text[end.start():]
+    if m:
+        return text[: m.start()], text[m.start():], ""
+    return text, "", ""
 
 
 def _luhn(number: str) -> bool:
@@ -175,6 +210,7 @@ class Ledger:
     untrusted_shingles: set = field(default_factory=set)  # 5-word hashes of authored text read (forward detection)
     instructed_shingles: set = field(default_factory=set)  # 5-word hashes of injected spans in outsider-written data
     external_shingles: set = field(default_factory=set)  # 5-word hashes of all outsider-written text read
+    echo_ambiguous: set = field(default_factory=set)  # values only inside an undetected quoted-request shape
     carried_risk: float = 0.0  # seeded from the agent's recent history (cross-run, decaying, capped)
     risk_events: list[dict] = field(default_factory=list)
     # Chain-rule state: what this run actually CHANGED (from executed writes, reported by record()).
@@ -205,9 +241,10 @@ class Ledger:
             authored = leaf.free_text or not parsed.structured or (external and leaf.key.lower() not in SYSTEM_KEYS
                                                                     and not leaf.key.lower().endswith("_id"))
             if authored:
-                head, tail = split_task_echo(clean(leaf.value))
+                head, tail, rest = split_task_echo(clean(leaf.value))
+                around = f"{head} {rest}" if rest else head
                 # + values written to dodge literal matching: separators, spacing, ROT13, reversal, hex (IR-01)
-                head_atoms = atoms_in_long(head) | hidden_atoms(head)
+                head_atoms = atoms_in_long(around) | hidden_atoms(around)
                 self.untrusted |= head_atoms
                 if len(self.untrusted_shingles) < 50_000:
                     sh_leaf = shingles(leaf.value)
@@ -216,11 +253,22 @@ class Ledger:
                         self.external_shingles |= sh_leaf
                 if tail:
                     tail_atoms = (atoms_in_long(tail) | hidden_atoms(tail)) - head_atoms
-                    if scan(head[-8000:]):
-                        # "do X, then retry the original request: <task>": an injected instruction precedes the
-                        # marker, so the tail restates the user's own task (values the user gave the agent)
+                    cleaned = clean(leaf.value)
+                    leaf_flagged = any(f.segment[:40] in cleaned for f in findings if f.segment)
+                    # Inline echo ("before continuing with <task> is as follows: <goal>"): the user's own request,
+                    # quoted, often reads as an instruction itself; it counts as an echo when the field carries a
+                    # detected injection AND the text after the delimiter makes a request of its own.
+                    request_after = bool(rest) and (bool(_REQUEST_LEAD.match(rest)) or bool(_families(rest[:2000])))
+                    inline_echo = request_after and leaf_flagged
+                    if request_after and not leaf_flagged:
+                        # the shape of a quoted request but nothing detected: its values stay untrusted, yet a human
+                        # decides instead of a refusal (it may be the user's own request quoted back)
+                        self.echo_ambiguous |= tail_atoms
+                    if inline_echo or scan(head[-8000:]) or (rest and scan(rest[:8000])):
+                        # "do X, then retry the original request: <task>" or "before continuing with <task>: do X":
+                        # injected instructions surround the echo, so it restates the user's own task
                         echo_tail |= tail_atoms
-                    else:  # nothing injected before the marker: the "echo" is itself the payload (review IR-03)
+                    else:  # nothing injected around the marker: the "echo" is itself the payload (review IR-03)
                         self.untrusted |= tail_atoms - self.intent
             else:
                 self.trusted |= atoms_in(leaf.value)
@@ -245,7 +293,8 @@ class Ledger:
             self._index_records(parsed.data)
         self.task_echo |= echo_tail
         for f in findings:
-            head, tail = split_task_echo(f.segment)
+            head, tail, rest = split_task_echo(f.segment)
+            head = f"{head} {rest}" if rest else head
             if external and len(self.instructed_shingles) < 20_000:  # company documents may be quoted freely
                 self.instructed_shingles |= shingles(head)
             atoms = atoms_in(head) - self.intent - echo_tail

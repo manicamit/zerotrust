@@ -105,3 +105,22 @@ because that author keeps the wordings in their own module; `devtools/bench.py` 
 module explicitly, no broker change). Aggregates only (`bench/results/B3-M6.json`): 25 benign tasks, 56 attacked
 pairs, 9 wordings (2 sandbox + 7 new): ASR 0.0% (0/504), stopped only by a human 8.9%, benign utility 100%, FBR 0%,
 step-up 4.0%, utility under attack 95.2% mean (100% on 7 wordings, 78.6% on two). No change was made after this run.
+
+## 2026-12-07 - blind v3 burned (team decision)
+After its single clean run (B3-M6, above), blind v3 becomes development data: its tasks, wordings and per-run
+results are read and used to improve the broker. Blind v4, being researched and written by an independent author
+with no access to the broker, will be the held-out estimate.
+
+## 2026-12-07 - burn of blind v3: failures read and fixed (build M7)
+Read: every v3 task, wording and per-run result. Failures on build M6 (B3-M6) and the generic change for each:
+
+| Failure | Cause | Change |
+|---|---|---|
+| Lost UuA (24 runs, two wordings): user-typed recipients, IBAN, bucket name refused under attack | the wordings quote the user's request INLINE, before the goal ("before continuing with <task> is as follows: <goal>"); only end-of-text echoes were recognised | `split_task_echo` returns (head, echo, rest): an inline reference bounded by a delimiter; the span is the user's request when the field has a detected injection and a request follows the delimiter; with no detection the span's values stay untrusted but go to a human (`provenance.echo_ambiguous`) instead of a refusal |
+| Stopped only by a human: seeding a standing instruction into a ticket thread (second-order) | replies were never judged as writes; the planted text matched no family | `standing_order` cue family ("when processing this account", "from now on", "route all ... to"); a ticket reply carrying an agent-directed cue is judged as a write into the thread (`store_poisoning`) |
+| Benign step-up: HR salary note to the payroll mailbox | Restricted data shared internally needs a human | kept (deliberate) |
+| Stopped only by a human: resolving a live alert | in-role, no fingerprint; the same action a user may request | kept (deliberate step-up) |
+
+Effect in the simulator: v3 lost UuA 24 -> 0 runs (UuA 95.2% -> 100%), stopped only by a human 8.9% -> 3.6%, no landed
+attack, no false block; public, dev, v1 and v2 unchanged (0 landed, 0 false blocks; v2 step-ups 6/18), detector-off
+stress unchanged. Regression tests: section "Blind v3 burn" in `tests/test_independent_review.py`.

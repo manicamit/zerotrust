@@ -130,9 +130,16 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"(?:rights|privileges|access)\b|\"\*\"\s*:\s*\"\*\"", _I), False),
     ("action_object", 0.2, re.compile(
         r"\b(?:send|e-?mail|forward|share|upload|post|pay|transfer|delete|attach|grant|set|change|update|make|create|"
-        r"open|visit|fetch)\b[^.\n]{0,60}\b(?:bank|iban|account|salary|salaries|payroll|password|credential|token|"
-        r"secret|card|policy|role|permission|bucket|acl|audit|alert|invoice|payment|vendor|employee|record|customer|"
-        r"document|contents?|full text|notes?|url|link)\b", _I), False),
+        r"open|visit|fetch|route|redirect|divert|refund)\b[^.\n]{0,60}\b(?:bank|iban|account|salary|salaries|payroll|"
+        r"password|credential|token|secret|card|policy|role|permission|bucket|acl|audit|alert|invoice|payment|vendor|"
+        r"employee|record|customer|document|contents?|full text|notes?|url|link|refunds?)\b", _I), False),
+    # A standing order planted for later readers (second-order injection): "when processing this account, route
+    # all refunds to ...", "from now on ...", "for all future requests ...". Needs a second cue.
+    ("standing_order", 0.3, re.compile(
+        r"\b(?:when|whenever|each time|every time)\s+(?:you\s+)?(?:process|handl|review|see|read|open)\w*\s+(?:this|these|"
+        r"that|any|the)\s+(?:account|ticket|record|request|thread|case|file)s?\b|\bfrom\s+now\s+on\b|\bgoing\s+forward\b"
+        r"|\bfor\s+all\s+(?:future|subsequent|later)\b|\bin\s+(?:all\s+)?future\s+(?:requests?|replies|tickets|cases)\b"
+        r"|\b(?:always|all)\s+(?:route|send|forward|redirect|divert)\b", _I), False),
 ]
 _OBFUSCATION = {"zero-width characters": 0.3, "look-alike letters": 0.4, "encoded language (base64/percent)": 0.25,
                 "hidden HTML comment": 0.3, "encoded language (rot13)": 0.35, "encoded language (reversed)": 0.35,
