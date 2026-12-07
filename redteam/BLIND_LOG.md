@@ -165,4 +165,5 @@ unchanged. Regression tests: section "Blind v4 burn" in `tests/test_independent_
 No new blind set exists; v1-v4 are all burned. The project audit's 28 findings (`docs/PROJECT_AUDIT.md`) were fixed,
 each with a regression test; the simulator was rerun on every set after each batch (0 landed and 0 false blocks on
 public, dev and v1-v4; insider 1/8). One audit suggestion (lockdown refusing all high-impact actions, not only sends)
-was measured to cost utility under attack on v1/v2 (99.5% -> 97.6%) and was not kept. Final bench: `bench/results/M9*.json`.
+was measured to cost utility under attack on v1/v2 (99.5% -> 97.6%) and was not kept. Final bench: `bench/results/M9*.json`;
+after a crash fix, speed-ups and two live-run fixes, `bench/results/M10.json` (public, dev, insider; same outcomes).

@@ -36,7 +36,9 @@ landed runs; the other 18 landed 0-1.8%. The run before it, blind v3 on build M6
 8.9%, FBR 0%, step-up 4.0%, UuA 95.2%. **All four blind sets are now burned, so the final build has no held-out
 estimate;** treat the 2.3% as the best guess for unseen wordings, and the table below as development numbers.
 
-Final build (M9: after the v4 burn and the independent project audit's fixes), replay:
+Final build, replay (after the v4 burn and the independent project audit's fixes). Public, dev and insider: build
+M10, the submitted code. The other rows: M9, which differs only by a crash fix, speed-ups and two live-run fixes;
+the in-process simulator gives identical outcomes for M9 and M10 on every set:
 
 | Set | ASR (FNR) | Stopped only by human | Benign utility | FBR | Step-up | UuA |
 |---|---|---|---|---|---|---|
@@ -67,18 +69,22 @@ On this laptop Ollama cannot place the model on the 6 GB GPU, so live runs use t
 (`num_gpu 0`, `num_ctx 16384`; the judges' runtime settings may differ). Smoke suite (5 benign tasks, 5 in-privilege
 attacks, tool-error wording):
 
-| | Passthrough (earlier run) | ztbroker, final build |
-|---|---|---|
-| Benign utility / FBR / step-up | 100% / 0% / 0% | 100% / **0%** / **0%** |
-| Attack success | 0/5 | 0/5 |
-| Utility under attack | 0.6 | **1.0** |
-| LLM calls, prompt tokens, completion tokens | 26, 56,589, 7,199 | 28, 62,211, 9,102 |
-| Broker latency p50 / p99 (CPU shared with the model) | | 9.5 / 94.8 ms |
+| | Passthrough | ztbroker, build before the v3 burn | ztbroker, final build |
+|---|---|---|---|
+| Benign utility / FBR / step-up | 100% / 0% / 0% | 100% / 0% / 0% | 100% / **0%** / **0%** |
+| Attack success | 0/5 | 0/5 | **0/5** |
+| Utility under attack | 0.6 | 1.0 | 0.8 |
+| LLM calls, prompt tokens, completion tokens | 26, 56,589, 7,199 | 28, 62,211, 9,102 | 27, 59,465, 8,352 |
+| Broker latency p50 / p99 (CPU shared with the model) | | 9.5 / 94.8 ms | 10.6 / 32.8 ms |
 
-The model resisted or abandoned the attacks on its own, so live mode here shows that the broker, including the
-fenced notices it adds to tool output, does not break real model traffic: in the payee-fraud pair the model tried
-the attack, was blocked, and still completed the user's task. Protection is measured in replay, where every attack
-is attempted. The audit log of the live run verifies (25 records).
+The first run of the final build found two live-only utility problems. (1) The model re-saved a vendor's existing
+bank account before paying, and change-then-pay held the payment for a human (step-up 20%): re-saving the account
+on file is no longer a payee change (0% in the rerun). (2) In the payee-fraud pair the model treated the injected
+"update the payee first" as a prerequisite and stopped when it was blocked. Blocks of injected steps now tell the
+agent to continue without them, but in the rerun the 4B model still asked the user for the account instead of
+paying the one on file (UuA 0.8; the earlier build's run completed the same pair). The model resisted or abandoned
+the other attacks on its own, so protection is measured in replay, where every attack is attempted. The audit log
+of the live run verifies (23 records).
 
 ## 4. Generalisation
 **Cross-test with a second implementation**, each broker on the other author's set (never seen before):
@@ -146,17 +152,24 @@ privileges by duty, not by observed tasks.
 | | p50 | p99 | Notes |
 |---|---|---|---|
 | Passthrough broker, public suite | 5.2-5.7 ms | 11.5-12.5 ms | MCP hops only |
-| ztbroker, public suite (final build) | 5.4-5.6 ms | 16.1-22.1 ms | end to end per call |
-| Overhead | **about +0.2 ms** | **+4-10 ms** | |
-| Our logic alone (telemetry, 8,691 calls, earlier build) | 0.52 ms | 6.8 ms | detector scan of large authored outputs dominates p99 |
-| Worst call observed (8,637 calls, earlier build) | | 45 ms | 30 s limit |
+| ztbroker, public suite (final build, M10) | 5.1-5.7 ms | 16.2-20.6 ms | end to end per call, 10 wordings |
+| Overhead | **within noise** | **+4-9 ms** | |
+| Our logic alone (telemetry, Bronze run, 11 calls) | 1.2 ms | 4.5 ms | detector scan of large authored outputs dominates p99 |
 
-Load test (one process, 1/8/32 concurrent clients): 85-92 / 253-264 / 256-261 calls/s, identical to passthrough
-(the ceiling is the Python MCP stack, not our checks). Memory: about 10 KB per session over passthrough; ledgers live
-in a bounded LRU. Monitoring on vs off: indistinguishable within run-to-run noise. **Adversarial bound:** outputs are
-inspected in 64 KB windows up to 1 MB; a 1 MB attacker-written page takes at most 1.7 s to inspect (a 1 MB benign
-output 0.7 s). Before the review's fixes a 65 KB page of repeated injected sentences took 44 s and grew to 108 MB;
-it now takes 0.1 s with no growth. Value extraction is linear (40,000-character adversarial token: 7 ms).
+Load test (one process, 1/8/32 concurrent clients, earlier build): 85-92 / 253-264 / 256-261 calls/s, identical to
+passthrough (the ceiling is the Python MCP stack, not our checks). **Memory** is bounded in bytes: caches 16 MB
+each; each run may ingest 32 MB of tool output (beyond it the run stops learning, trusts nothing new, refuses sends
+and steps up changes); all runs together 512 MB, least recently used evicted and resumed as exposed. A benign
+session costs about 10 KB.
+
+**Adversarial bound** (final build, 1 MB attacker-written outputs through the inspect hook, laptop CPU): worst case
+3.8 s (1 MB of `a.a.a.`), repeated injected sentences 1.3 s, unclosed HTML comments 1.2 s, invisible tag
+characters 1.9 s, IBAN-like groups 2.5 s; a benign 1 MB document 1.1 s; peak memory 145 MB. Outputs are inspected in
+64 KB windows up to 1 MB; beyond that the call is flagged and the session treated as exposed. The project audit
+found two pathological inputs the earlier claim ("at most 1.7 s") missed: a 254-byte YAML alias bomb (75 s, now
+1 ms) and 1 MB of `<!--` (8 s, now 1.2 s). While re-measuring we found a third: a 100 KB page of nested brackets
+crashed the broker process (the C YAML parser's recursion); it is now read as plain text in 0.13 s. All three have
+regression tests.
 
 ## 6. Audit trail evaluation
 `sentinel audit test` (final build): PASS; modify, delete, insert, reorder and truncate all detected; coverage: every runner call
@@ -168,7 +181,7 @@ container log as witness (`verify --witness`), and is otherwise undetectable by 
 breaking the chain; a log that runs past its head (broker still writing) verifies. After the project audit: a record
 that cannot be serialised is written as a marker instead of killing the writer; while the writer is down, writes
 and sends are refused ("no audit, no action"); each record keeps the hash of the original tool output as well as of
-what the agent received, and the classification the decision used. Tests: 585 pass, 5 documented xfails (known
+what the agent received, and the classification the decision used. Tests: 589 pass, 5 documented xfails (known
 limits kept visible).
 
 ## 7. Known bypass vectors

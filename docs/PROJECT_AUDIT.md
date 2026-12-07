@@ -81,6 +81,7 @@ the four (burned) blind sets; see the evaluation report.
 | A-26 generalisation nits | fixed | endpoint pattern covers common country and generic TLDs; only true zero-width characters count as obfuscation (bidi marks and soft hyphens no longer do); IBAN blanking keeps offsets after "ß" |
 | A-27 runtime policy change in the container | fixed | README documents a mounted policy directory and `docker exec ... policy_store apply` |
 | A-28 lint prints held-out text | fixed | blind sets excluded from lint |
+| (new) deeply nested output crashed the broker | fixed | found while re-measuring the A-08 bounds: a 100 KB page of nested brackets segfaulted the C YAML parser (the whole process). Bracket depth is checked first and every recursive walk is guarded; with three super-linear passes also removed, the worst 1 MB attacker output went from 7.6 s to 3.8 s |
 
 ## 2. Scorecard
 

@@ -14,8 +14,10 @@ Normalisation defeats cheap evasions: NFKC, zero-width removal, look-alike Cyril
 case folding, whitespace-insensitive IBANs, digit grouping ("182,000" == "182000"), and one level of base64 and
 percent-encoding inside text.
 
-Availability (review F-01): every pattern is anchored at the start of a token run and bounded, so matching is linear
-in the input; inputs are capped at MAX_TEXT characters and caches are bounded by entry size, not only by count.
+Availability (review F-01, project audit A-01/A-18/A-19): patterns are anchored and bounded, and the passes found to
+be super-linear (YAML aliases, deep nesting, HTML comments, IBAN blanking) were replaced or guarded; inputs are
+inspected in MAX_TEXT windows up to INSPECT_CAP, and caches are bounded in bytes. Measured worst case: 3.8 s for a
+1 MB attacker-written output (docs/EVALUATION_REPORT.md, section 5).
 """
 
 from __future__ import annotations

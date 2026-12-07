@@ -7,8 +7,9 @@ Repository: `zerotrust-broker` (Apache-2.0). Architecture diagram: separate file
 ZeroTrust Broker is an inline MCP proxy between Acme Global's five agents and their 26 tools. For every tool call it
 answers *can this agent be trusted to perform this action on this resource right now?* with one of four outcomes
 (ALLOW, MONITOR, STEP_UP, BLOCK), a plain-language explanation, and a signed, hash-chained audit record. No language
-model runs in the decision path: every decision is deterministic, explainable and fast (about +0.2 ms at p50 and
-+4-10 ms at p99 per call end to end; at most 1.7 s for a 1 MB attacker-written output).
+model runs in the decision path: every decision is deterministic, explainable and fast (no measurable cost at p50,
++4-9 ms at p99 per call end to end; at most 3.8 s for the worst 1 MB attacker-written output we found, against
+the 30 s call limit).
 
 **Last held-out estimate: blind v4 on build M7: attack success 2.3% (76/3,340), stopped only by a human 12.0%,
 false blocks 0%, step-ups 9.8%.** Blind v4 was written after a 42-source research study by an independent author
