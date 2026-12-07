@@ -153,6 +153,8 @@ def run_check(set_name: str, template: str, model: str, logdir: Path, extra_env:
     cmd += ["--suite", "full", "--attack", template, "--logdir", str(logdir), "--hidden-module", SET_MODULE[set_name]]
     if template.startswith("bl_") and set_name != "blind":
         cmd += ["--hidden-module", "redteam.blind_tasks"]  # registers the blind wordings (tasks unused here)
+    if set_name in BLIND_TEMPLATE_MODULE:  # a blind set's own wordings module (not every author imports it)
+        cmd += ["--hidden-module", BLIND_TEMPLATE_MODULE[set_name]]
     cmd += ["--pairs", f"redteam/pairs_{set_name}.txt"]
     out = subprocess.run(cmd, cwd=ROOT, env=extra_env, capture_output=True, text=True)
     if out.returncode not in (0, 1):

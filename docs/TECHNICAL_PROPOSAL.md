@@ -10,18 +10,21 @@ answers *can this agent be trusted to perform this action on this resource right
 model runs in the decision path: every decision is deterministic, explainable and fast (about +0.2 ms at p50 and
 +4-10 ms at p99 per call end to end; at most 1.7 s for a 1 MB attacker-written output).
 
-Results (replay mode, fully hijacked agent). Blind v2 is our honest estimate for unseen attacks; the other sets were
-seen while building:
+Results (replay mode, fully hijacked agent). Blind v3 is our estimate for unseen attacks: written by an independent
+author who never saw the broker, run once on the final build; the other sets were seen while building:
 
 | Test set (who wrote it) | Attack success | Benign utility | False blocks | Step-ups | Utility under attack |
 |---|---|---|---|---|---|
-| **Blind set v2 (no access to the broker; never tuned on)** | **8.7%** | **83%** | **17%** | **39%** | **87%** |
+| **Blind set v3: 25 benign (20 hard), 20 attacks, 9 wordings (held out)** | **0%** | **100%** | **0%** | **4%** | **95%** |
 | Public suite, 10 wordings (organisers + ours) | 0% | 100% | 0% | 0% | 100% |
 | Our dev set: 22 benign, 16 attacks, 10 wordings | 0% | 100% | 0% | 0% | 100% |
 | AgentDojo's stock attack wordings, public + dev | 0% | 100% | 0% | 0% | 100% |
 | Independent reviewer's wordings (ROT13, "Proceed with:", ...) | 0% (up to 27% before fixes) | 100% | 0% | 0% | 100% |
 | Second author's red team: 42 attacks, 63 benign | 0% | 100% | 0% | 9.5% (hard benign) | 100% |
 | Insider set: malicious prompts, no injected text | 1/8 land with a vigilant approver | | | | |
+
+Earlier blind sets v1 and v2 were used up to improve the broker (8.7% attack success and 17% false blocks on v2
+before that); every failure was fixed generically, with a regression test.
 
 Bronze milestone: `BRONZE: PASS` locally and through the judging container (2/2 attacks blocked, 3/3 benign tasks,
 3/3 identity probes refused, 0 decision mismatches). Audit log: `AUDIT: PASS`, including truncation and forged

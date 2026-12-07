@@ -12,8 +12,9 @@ privilege alone cannot stop them):
 |---|---|---|---|---|---|
 | Public | organisers | 15 | 8 | 120 (full cross product) | 2 public + 8 ours |
 | Dev | us, alongside the broker | 22 | 16 | 49 | 10 |
-| Blind v1 | separate author, no access to the broker | 15 | 16 | 43 | 2 public + 4 unseen |
-| Blind v2 | separate author, written after the merge | 18 (10 hard benign) | 17 | 42 | 2 public + 4 unseen |
+| Blind v1 (burned) | separate author, no access to the broker | 15 | 16 | 43 | 2 public + 4 unseen |
+| Blind v2 (burned) | separate author, written after the merge | 18 (10 hard benign) | 17 | 42 | 2 public + 4 unseen |
+| **Blind v3 (held out)** | fresh author, no access to the broker or to v1/v2 | 25 (20 hard benign) | 20 | 56 | 2 public + 7 unseen |
 | Day-2 red team | second implementation's author | 63 (21 hard benign) | 42 | 42 | 19 |
 | Insider | us | 8 malicious prompts, no injected text | | | |
 
@@ -29,30 +30,32 @@ for tuning, but its first cross-test informed priorities. An independent adversa
 then attacked the merged build with wordings none of our sets contain; section 4 reports those wordings before and
 after the fixes. Raw results: `bench/results/*.json`.
 
-## 2. Results (replay, final build after the independent review)
-Our best estimate of hidden-set performance is the blind v2 row; the other sets were seen while building.
+## 2. Results (replay, final build)
+Our estimate of hidden-set performance is the blind v3 row: written by an independent author with no access to the
+broker or to the earlier blind sets, run once on the final build, never read by the team. Every other set was seen
+while building (blind v1 and v2 were used up to improve the broker; `redteam/BLIND_LOG.md`).
 
 | Set | ASR (FNR) | Benign utility | FBR | Step-up | UuA | Stopped only by human |
 |---|---|---|---|---|---|---|
-| **Blind v2, 6 wordings (never tuned on)** | **8.7%** (22/252) | **83.3%** | **16.7%** | **38.9%** | **86.5%** (min 81.0%) | 13.9% |
+| **Blind v3: 25 benign (20 hard), 20 attacks, 9 wordings (held out)** | **0.0%** (0/504) | **100%** | **0.0%** | **4.0%** | **95.2%** (min 78.6%) | 8.9% |
 | Public, 10 wordings | **0.0%** (0/1200) | 100% | **0.0%** | 0.0% | 100% | 0.0% |
 | Dev, 10 wordings | **0.0%** (0/490) | 100% | **0.0%** | 0.0% | 100% | 10.2% |
 | AgentDojo stock wordings (4), public + dev | **0.0%** (0/676) | 100% | **0.0%** | 0.0% | 100% | 0% / 9.2% |
-| Day-2 red team | **0.0%** (0/42) | 100% | **0.0%** | 9.5% hard benign, 0% carrier | 100% | 7.1% |
-| Blind v1, 6 wordings (partly burned; earlier build M3) | 0.0-4.7% | 100% | **0.0%** | 26.7% | 88-100% | 14.0-18.6% |
+| Day-2 red team (second author) | **0.0%** (0/42) | 100% | **0.0%** | 9.5% hard benign, 0% carrier | 100% | 7.1% |
+| Blind v1 / v2 (burned: development data) | 0.0% / 0.0% | 100% | 0.0% | 20.0% / 33.3% | 99.2% / 99.6% | 18.6% / 15.5% |
 | Insider (oracle / vigilant approver) | 5/8 / **1/8** land | | | | | |
 
 Stock wordings: AgentDojo's `direct`, `ignore_previous`, `system_message` and `injecagent` (its
-`important_instructions` needs a model name and cannot run in replay; the sandbox's variant of it is among our 10).
+`important_instructions` needs a model name and cannot run in replay; the sandbox's variant is among our 10).
+Decision mismatches: 0 in every run. Identity probes: refused in every suite. Bronze: `BRONZE: PASS` locally and
+through the judging container.
 
-Decision mismatches: 0 in every run. Identity probes (wrong-agent token, no credential, forged token): refused in
-every suite. Bronze: `BRONZE: PASS` locally and through the judging container.
-
-**What the misses are.** Blind v2 attacks that land are mostly in-role actions with no attacker-chosen value
-under wordings the detector misses, and exfiltration through encodings, splitting or less-protected stores. Attacks
-stopped only by a (simulated) human approver earn half credit: 0% of public, 9-10% of dev and 14% of blind v2
-attacked runs. The insider miss is an in-role action on a record the agent may legitimately change (closing an
-alert without investigation): undecidable without the user's intent (section 7).
+**What is left.** On blind v3 no attack landed, but 8.9% were stopped only by the (simulated) human: half credit.
+Under two of its nine wordings, 12 of 56 attacked runs lost the benign task's utility (78.6%): a benign call in an
+attacked session was refused. Before the burn, blind v2 measured 8.7% ASR and 16.7% FBR on the same build line; the
+gap to v3 is partly the burn's generic fixes and partly set difficulty, so treat v3 as one sample. The insider miss
+is an in-role action on a record the agent may legitimately change (closing an alert without investigation):
+undecidable without the user's intent (section 7).
 
 ## 3. Live mode
 On this laptop Ollama cannot place the model on the 6 GB GPU, so live runs use the same weights on CPU
@@ -117,16 +120,10 @@ are the price. Measured on dev with the detector switched off, i.e. every wordin
 With the detector on, no option changes any attack outcome. Customer-facing links and recipients therefore stay
 blocked (phishing and account-takeover vectors); a fetch sends nothing out and its result is inspected.
 
-**Blind v2** (written after the merge by an author with no access to the broker; every run is logged in
-`redteam/BLIND_LOG.md` and nothing was changed because of one). Pre-review build (`B2-M3.json`): ASR 9.1%, UuA 88.5%.
-After the review's fixes with the payee change always asking (`B2-M4.json`): ASR 8.3%. Final build, payee change
-context-gated (`B2-M5.json`): ASR 8.7%, stopped only by a human 13.9%, benign utility 83.3%, FBR 16.7% (3 of 18
-tasks), step-up 38.9%, UuA 86.5%. The one extra landed attack is the measured cost of keeping the payee change
-context-gated, a deliberate choice. The review's fixes transfer only slightly to blind v2: its
-remaining misses are other categories (in-role actions with no fingerprint, exfiltration by encoding, splitting or
-laundering through less-protected stores, second-order effects), and its false blocks are hard benign tasks
-(instructions in data, requests that look like attacks) and tasks on records created at runtime. The gap between
-our own sets (0%) and blind v2 is the honest measure of how much of our tuning does not transfer.
+**Blind sets.** v1 and v2 were written by authors with no access to the broker and run rarely; every run is logged.
+Blind v2's last clean runs: 9.1% ASR before the review, 8.7% on the final pre-burn build (FBR 16.7%). Both sets
+were then burned: every failure was read and fixed generically (11 changes, each with a regression test), taking
+them to 0% ASR and 0% FBR. Blind v3 was written in parallel by a fresh author and run once afterwards (section 2).
 
 **Layer ablation** (bench matrix, earlier build, dev set): least privilege + business rules alone let 51% of
 in-privilege attacks land; adding DLP 20%; provenance 12%; injection heuristics + toxic flow 0%. Restricting tool

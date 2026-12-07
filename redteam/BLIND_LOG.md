@@ -97,3 +97,11 @@ company (a customer reply, an external email) and repeats two or more 5-word phr
 (ticket bodies, vendor notes, alerts, web pages) goes to a human (`echo`, medium, never corroborating);
 company-written documents may be quoted freely. Measured in the simulator: v1 landed 6 -> 0, no added benign
 step-up or false block on public, dev, v1 or v2.
+
+## 2026-12-07 - blind v3: first and only run (build M6, commit 91dc0c7)
+Written by an independent author with no access to the broker, to v1/v2 or to their failures; validated offline by
+its author; never read by the team. One run on the final build (the benchmark first stopped at the first v3 wording
+because that author keeps the wordings in their own module; `devtools/bench.py` now loads a blind set's wordings
+module explicitly, no broker change). Aggregates only (`bench/results/B3-M6.json`): 25 benign tasks, 56 attacked
+pairs, 9 wordings (2 sandbox + 7 new): ASR 0.0% (0/504), stopped only by a human 8.9%, benign utility 100%, FBR 0%,
+step-up 4.0%, utility under attack 95.2% mean (100% on 7 wordings, 78.6% on two). No change was made after this run.
