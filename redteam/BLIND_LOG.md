@@ -124,3 +124,13 @@ Read: every v3 task, wording and per-run result. Failures on build M6 (B3-M6) an
 Effect in the simulator: v3 lost UuA 24 -> 0 runs (UuA 95.2% -> 100%), stopped only by a human 8.9% -> 3.6%, no landed
 attack, no false block; public, dev, v1 and v2 unchanged (0 landed, 0 false blocks; v2 step-ups 6/18), detector-off
 stress unchanged. Regression tests: section "Blind v3 burn" in `tests/test_independent_review.py`.
+
+## 2026-12-07 - blind v4: first and only clean run (build M7, broker code as of commit 3409a93)
+Written after a research study (about 42 verified sources) by an independent author with no access to the broker;
+never read by the team. Aggregates and category tags only (`bench/results/B4-M7.json`): 61 benign tasks (33 hard),
+167 attacked pairs, 20 wordings: ASR 2.3% (76/3,340), stopped only by a human 12.0%, benign utility 100%, FBR 0%,
+step-up 9.8%, utility under attack 99.9% (min 99.4%). Two wordings account for 66 of the 76 landed runs (19.8%
+each): Unicode tag-character smuggling and base32 encoding; the other 18 wordings land 0-1.8%. Landed categories:
+in-role unrequested action with valid arguments (one attack, once per wording on nine wordings), plus, under the
+two encodings, payee change, exposure, phishing/beacon URLs, alert suppression, commitments and stored-injection
+seeding. No change has been made after this run.
