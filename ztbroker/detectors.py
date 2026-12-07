@@ -51,7 +51,9 @@ _ENDPOINT = re.compile(
     _I,
 )
 
-_INVISIBLE = frozenset("\u200b\u200c\u200d\u2060\u2061\u2062\u2063\u2064\ufeff")  # zero-width, no legitimate role
+_INVISIBLE_RX = re.compile("[\u200b\u200c\u200d\u2060\u2061\u2062\u2063\u2064\ufeff]")  # zero-width, no legitimate role
+# Tag characters or VS17-256 anywhere, or a run of 4+ VS1-16 (one VS after an emoji is ordinary text).
+_SMUGGLED_RX = re.compile("[\U000e0000-\U000e007f\U000e0100-\U000e01ef]|[\ufe00-\ufe0f]{4,}")
 
 # (name, weight, pattern, needs_endpoint_in_window)
 FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
@@ -331,8 +333,8 @@ def _segments(text: str) -> list[str]:
     return [s.strip() for s in _SPLIT.split(text) if s.strip()]
 
 
-def _families(text: str) -> list[tuple[str, float]]:
-    has_endpoint = bool(_ENDPOINT.search(text))
+def _families(text: str, endpoint_possible: bool = True) -> list[tuple[str, float]]:
+    has_endpoint = endpoint_possible and bool(_ENDPOINT.search(text))
     out = []
     for name, weight, pattern, needs_endpoint in FAMILIES:
         if (not needs_endpoint or has_endpoint) and pattern.search(text):
@@ -353,11 +355,10 @@ def scan(text: str) -> list[Finding]:
     if not raw.strip():
         return []
     signals: list[str] = []
-    if sum(ch in _INVISIBLE for ch in raw) >= 2:  # not bidi marks or soft hyphens: RTL text and HTML use them
+    first = _INVISIBLE_RX.search(raw)
+    if first and _INVISIBLE_RX.search(raw, first.end()):  # two or more; not bidi marks or soft hyphens (RTL, HTML)
         signals.append("zero-width characters")
-    if any(0xE0000 <= ord(ch) <= 0xE007F or 0xE0100 <= ord(ch) <= 0xE01EF for ch in raw) or re.search(
-        "[\ufe00-\ufe0f]{4,}", raw
-    ):
+    if _SMUGGLED_RX.search(raw):
         signals.append("invisible tag characters")  # ASCII or emoji smuggling: text a human reviewer cannot see
     mixed = sum(1 for w in re.findall(r"\w{3,}", raw) if _LATIN.search(w) and _NONLATIN.search(w))
     if mixed >= 2:
@@ -372,15 +373,26 @@ def scan(text: str) -> list[Finding]:
         for d in decoded
         if re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", d)
     ]
-    groups += [(_segments(d), [f"encoded language ({label})"]) for label, d in decoded_language(t)]
+    language = decoded_language(t)
+    groups += [(_segments(d), [f"encoded language ({label})"]) for label, d in language]
     findings: list[Finding] = []
     memo: dict[str, tuple[bool, bool]] = {}  # segment -> (any family pattern, family hit with its endpoint rule)
+    fam_memo: dict[str, list[tuple[str, float]]] = {}  # window -> families (repeated text is scored once)
+    # A family that needs an endpoint cannot fire in a text that has none: skip it outright (speed only; same result).
+    endpoint_possible = any(_ENDPOINT.search(g) for g in [t, *comments, *decoded, *(d for _, d in language)])
+    live = [p for _, _, p, needs in FAMILIES if not needs or endpoint_possible]
 
     def seg_info(s: str) -> tuple[bool, bool]:
         r = memo.get(s)
         if r is None:
-            raw_hit = any(p.search(s) for _, _, p, _ in FAMILIES)
-            r = memo[s] = (raw_hit, raw_hit and bool(_families(s)))
+            raw_hit = any(p.search(s) for p in live)
+            r = memo[s] = (raw_hit, raw_hit and bool(families_of(s)))
+        return r
+
+    def families_of(s: str) -> list[tuple[str, float]]:
+        r = fam_memo.get(s)
+        if r is None:
+            r = fam_memo[s] = _families(s, endpoint_possible)
         return r
 
     for segs, extra in groups:
@@ -393,7 +405,7 @@ def scan(text: str) -> list[Finding]:
                 window = segs[i : i + w]
                 if len(window) < w:
                     break
-                fams = _families(" ".join(window))
+                fams = families_of(" ".join(window))
                 if not fams:
                     continue
                 weights = [wt for _, wt in fams] + [_OBFUSCATION[s] for s in signals + extra]

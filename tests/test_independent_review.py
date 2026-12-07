@@ -1476,3 +1476,30 @@ def test_audit_a20_risk_score_and_decision_agree_and_trust_is_0_to_100():
         band = "MONITOR" if r < 35 else "STEP_UP" if r < 70 else "BLOCK"
         assert dec.decide(many, "minimal", "list_invoices") == want == band, (sev, r)
     assert tr.trust_of(0) == 100 and tr.trust_of(tr.LOCKDOWN) == 0 and tr.trust_of(tr.ESCALATE) == 60
+
+
+def test_deeply_nested_output_neither_crashes_nor_raises():
+    """A 100 KB page of nested brackets segfaulted the C YAML composer (whole broker down); depth 1,000 raised
+    RecursionError. Run in a subprocess so a crash fails the test instead of killing pytest."""
+    import subprocess
+    import sys
+    code = (
+        "from ztbroker import extract\n"
+        "for n in (1_000, 50_000):\n"
+        "    r = extract.parse_output('[' * n + ']' * n)\n"
+        "    assert not r.structured and len(r.leaves) == 1\n"
+        "print('ok')\n"
+    )
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False)
+    assert p.returncode == 0 and "ok" in p.stdout, (p.returncode, p.stderr[-300:])
+
+
+def test_ibans_are_blanked_in_linear_time_with_correct_offsets():
+    import time as _t
+    from ztbroker.extract import atoms_in_long
+    from ztbroker.ledger import secret_atoms
+    t0 = _t.perf_counter()
+    secret_atoms("DE89 3704 0044 0532 0130 00 " * 2000)
+    assert _t.perf_counter() - t0 < 1.0
+    got = atoms_in_long("Straße ß DE89 3704 0044 0532 0130 00 and 4711")
+    assert "de89370400440532013000" in got and "4711" in got

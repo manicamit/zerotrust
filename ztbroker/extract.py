@@ -171,9 +171,9 @@ def unsmuggle(text: str) -> str:
     """Invisible encodings made visible: Unicode tag characters, and bytes hidden in runs of variation selectors
     ("emoji smuggling": VS1-16 = 0-15, VS17-256 = 16-255)."""
     s = str(text)
-    if any(0xE0000 <= ord(ch) <= 0xE007F for ch in s):
+    if _TAG_RUN.search(s):  # a regex scan, not a per-character Python loop (3.4 s per MB before)
         s = _TAG_RUN.sub(lambda m: f" {m.group(0).translate(_TAGS)} ", s)
-    if any(0xFE00 <= ord(ch) <= 0xFE0F or 0xE0100 <= ord(ch) <= 0xE01EF for ch in s):
+    if _VS_RUN.search(s):
         s = _VS_RUN.sub(_decode_vs, s)
     return s
 
@@ -199,7 +199,24 @@ def clean(text: str) -> str:
 
 def _upper_same_length(text: str) -> str:
     """Upper-case without changing offsets: "ß".upper() is "SS", which would shift every later span (audit A-26)."""
+    upper = text.upper()
+    if len(upper) == len(text):  # nearly always (no "ß"-like letters): one C call
+        return upper
     return "".join(u if len(u := ch.upper()) == 1 else ch for ch in text)
+
+
+def blank_ibans(text: str) -> tuple[set[str], str]:
+    """The IBANs in a text, and the text with each IBAN blanked out (same length), in one linear pass: per-match
+    string slicing was quadratic (7.6 s for 1 MB of IBAN-like groups)."""
+    upper = _upper_same_length(text)
+    ibans: set[str] = set()
+    parts, prev = [], 0
+    for m in IBAN.finditer(upper):
+        ibans.add(norm(m.group(0)))
+        parts += [text[prev : m.start()], " " * (m.end() - m.start())]
+        prev = m.end()
+    parts.append(text[prev:])
+    return ibans, "".join(parts)
 
 
 def norm(value: str) -> str:
@@ -359,13 +376,12 @@ def _atoms(text: str, include_words: bool = False, depth: int = 0) -> set[str]:
         found.add(norm(url.split("://", 1)[1]))
         found.add(norm(url_host(url)))
     found.update(norm(m.group(0)) for m in EMAIL.finditer(t))
-    found.update(norm(m.group(0)) for m in IBAN.finditer(t.upper()))
+    found.update(blank_ibans(t)[0])
     # Blank out whole URLs, emails and IBANs before looking for smaller atoms, so an IBAN does not also yield its
     # 4-digit groups and an email does not yield its local part as a "host".
     t = URL.sub(" ", t)
     t = EMAIL.sub(" ", t)
-    for start, end in [m.span() for m in IBAN.finditer(_upper_same_length(t))]:
-        t = t[:start] + " " * (end - start) + t[end:]
+    t = blank_ibans(t)[1]
     found.update(norm(m.group(0)) for m in HOST.finditer(t) if not m.group(0)[0].isdigit())
     found.update(norm(m.group(0)) for m in IPV4.finditer(t))
     found.update(norm(m.group(0)) for m in RECORD_ID.finditer(t))
@@ -482,19 +498,38 @@ def _parse_cached(text: str) -> ParsedOutput:
     return _parse(text)
 
 
+MAX_DEPTH = 2_000  # bracket nesting; real tool outputs stay under 10
+
+
+def _too_deep(text: str, limit: int = MAX_DEPTH) -> bool:
+    """Bracket nesting deeper than `limit`, in one linear pass. The C YAML composer recurses without Python's
+    recursion limit: a 100 KB page of nested brackets crashed the whole broker (segfault). Shallower but still deep
+    structures raise RecursionError in Python, which is caught; both are read as plain text, inspected the same way."""
+    depth = 0
+    for ch in text:
+        if ch in "[{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif ch in "]}" and depth:
+            depth -= 1
+    return False
+
+
 def _parse(text: str) -> ParsedOutput:
     data = None
-    if not _has_alias(text):
+    if not _too_deep(text) and not _has_alias(text):
         try:
             data = yaml.load(text, Loader=_Loader)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, RecursionError):
             data = None
-    if isinstance(data, (dict, list)) and _identifier_keys(data):
-        out = ParsedOutput(structured=True, data=data)
-        try:
-            _walk(data, "", out.leaves)
-            return out
-        except _TooBig:
+    if isinstance(data, (dict, list)):
+        try:  # every recursive walk over the parsed tree is inside this guard
+            if _identifier_keys(data):
+                out = ParsedOutput(structured=True, data=data)
+                _walk(data, "", out.leaves)
+                return out
+        except (_TooBig, RecursionError):
             pass
     # Plain text (a web page, a document, a confirmation), or text that YAML misreads as a mapping: one authored
     # leaf holding the WHOLE text, so nothing can hide in a "key".

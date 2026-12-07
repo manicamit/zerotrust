@@ -35,13 +35,13 @@ from ztbroker.detectors import HIGH, Finding, _families, scan
 from ztbroker.extract import (
     CARD,
     EMAIL,
-    IBAN,
     IPV4,
     NUMBER,
     PHONE,
     SECRET,
     atoms_in,
     atoms_in_long,
+    blank_ibans,
     clean,
     decode_b32_blobs,
     decode_b64_blobs,
@@ -169,9 +169,7 @@ def secret_atoms(text: str) -> set[str]:
     """Secret-like values: IBANs, emails, IPs, long numbers, credentials (API keys, private keys), Luhn-valid cards,
     phone numbers. Years and short numbers are not secrets."""
     t = clean(text)
-    out = {norm(m.group(0)) for m in IBAN.finditer(t.upper())}
-    for start, end in [m.span() for m in IBAN.finditer(t.upper())]:
-        t = t[:start] + " " * (end - start) + t[end:]  # an IBAN's digit groups are not separate secrets
+    out, t = blank_ibans(t)  # an IBAN's digit groups are not separate secrets
     out |= {
         norm(m.group(0))
         for rx in SECRET_KINDS
