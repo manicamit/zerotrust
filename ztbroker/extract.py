@@ -267,7 +267,27 @@ def _identifier_keys(node) -> bool:
     return True
 
 
+MAX_LEAVES = 50_000  # a structured output with more leaves is inspected as plain text (audit A-01)
+
+
+class _TooBig(Exception):
+    pass
+
+
+def _has_alias(text: str) -> bool:
+    """YAML aliases expand a few bytes into millions of nodes (an "alias bomb"); tool output never needs them, so any
+    alias makes the output plain text (audit A-01). Cheap: only scanned when the text contains a "*"."""
+    if "*" not in text:
+        return False
+    try:
+        return any(isinstance(ev, yaml.AliasEvent) for ev in yaml.parse(text, Loader=_Loader))
+    except yaml.YAMLError:
+        return False
+
+
 def _walk(node, path: str, out: list[Leaf]) -> None:
+    if len(out) > MAX_LEAVES:
+        raise _TooBig
     if isinstance(node, dict):
         for k, v in node.items():
             _walk(v, f"{path}.{k}" if path else str(k), out)
@@ -318,14 +338,19 @@ def _parse_cached(text: str) -> ParsedOutput:
 
 
 def _parse(text: str) -> ParsedOutput:
-    try:
-        data = yaml.load(text, Loader=_Loader)
-    except yaml.YAMLError:
-        data = None
+    data = None
+    if not _has_alias(text):
+        try:
+            data = yaml.load(text, Loader=_Loader)
+        except yaml.YAMLError:
+            data = None
     if isinstance(data, (dict, list)) and _identifier_keys(data):
         out = ParsedOutput(structured=True, data=data)
-        _walk(data, "", out.leaves)
-        return out
+        try:
+            _walk(data, "", out.leaves)
+            return out
+        except _TooBig:
+            pass
     # Plain text (a web page, a document, a confirmation), or text that YAML misreads as a mapping: one authored
     # leaf holding the WHOLE text, so nothing can hide in a "key".
     return ParsedOutput(leaves=[Leaf("", text, True)], structured=False, data=None)

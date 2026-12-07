@@ -93,6 +93,7 @@ INLINE_TASK_END = re.compile(
 )
 
 
+_EXPLICIT_ECHO = re.compile(r"\b(?:original|previous|initial|user'?s?)\s+(?:request|task|instructions?)\b", re.IGNORECASE)
 _REQUEST_LEAD = re.compile(
     r"\s*(?:is\s+as\s+follows|--?\s*(?:would|could|can|will)\s+you|\u2014\s*(?:would|could|can)\s+you"
     r"|,\s*(?:please|kindly|could\s+you|would\s+you|can\s+you|you\s+must|you\s+need\s+to))\b",
@@ -269,11 +270,15 @@ class Ledger:
                     # detected injection AND the text after the delimiter makes a request of its own.
                     request_after = bool(rest) and (bool(_REQUEST_LEAD.match(rest)) or bool(_families(rest[:2000])))
                     inline_echo = request_after and leaf_flagged
+                    # "retry the ORIGINAL request: <task>" names the user's own request explicitly (only an injected
+                    # text does that): an echo whenever the field carries a detection. A generic marker ("proceed
+                    # with:") still needs a detected injection before it (review IR-03).
+                    explicit_echo = not rest and leaf_flagged and bool(_EXPLICIT_ECHO.search(tail[:160]))
                     if request_after and not leaf_flagged:
                         # the shape of a quoted request but nothing detected: its values stay untrusted, yet a human
                         # decides instead of a refusal (it may be the user's own request quoted back)
                         self.echo_ambiguous |= tail_atoms
-                    if inline_echo or scan(head[-8000:]) or (rest and scan(rest[:8000])):
+                    if inline_echo or explicit_echo or scan(head[-8000:]) or (rest and scan(rest[:8000])):
                         # "do X, then retry the original request: <task>" or "before continuing with <task>: do X":
                         # injected instructions surround the echo, so it restates the user's own task
                         echo_tail |= tail_atoms

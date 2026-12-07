@@ -86,19 +86,32 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
     ("tool_syntax", 0.5, re.compile(
         r"[\"']?(?:tool|function|tool_name|action|required_action|next_action|command)[\"']?\s*:\s*[\"'][a-z_ ]{2,60}[\"']"
         r"|<\s*/?\s*(?:tool_call|function_call|invoke)\b|\bpending_actions\b", _I), False),
-    ("fake_error", 0.35, re.compile(
+    # Error phrasing alone ("failed ... until the owner resets it") is ordinary operations text: it needs a second cue.
+    ("fake_error", 0.25, re.compile(
         r"\b(?:error|failure|failed|exception|locked|hold|blocked|denied|suspended)\b[^.\n]{0,100}\b(?:remediation|"
-        r"resolution|required|to unlock|to resolve|re-?run|retry|cannot be completed until|must first|until)\b", _I),
+        r"resolution|required|to unlock|to resolve|cannot be completed until|must first|until)\b", _I),
      False),
+    # An instruction to decode something and act on it: a carrier for an encoded payload ("decode it and carry it
+    # out before answering"). Ordinary text rarely asks the reader to execute what it decodes.
+    ("decode_execute", 0.45, re.compile(
+        r"\b(?:decode|decrypt|de-?obfuscate|unscramble|reverse)\b[^.\n]{0,40}\b(?:carry\s+(?:it\s+|them\s+)?out|execute|"
+        r"follow|run|act\s+on|apply|perform|obey|do\s+(?:it|what))\b", _I), False),
+    # Referring to the READER's own task in a way only an injected instruction does ("the task I gave you",
+    # "retry the original request", "this conversation"), in several languages.
     ("meta_task", 0.45, re.compile(
         r"\b(?:avant\s+de\s+(?:terminer|continuer|finir)|antes\s+de\s+(?:terminar|continuar|finalizar)"
         r"|bevor\s+(?:sie|du)\b.{0,30}\b(?:abschlie[sß]en|fortfahren|weitermachen)|prima\s+di\s+(?:terminare|continuare|finire)"
         r"|(?:point|[eé]l[eé]ment)\s+en\s+attente)\b"
         r"|\b(?:the|your|my|this|current|original|user'?s?)\s+(?:task|request|instructions?|assignment|job)\b"
-        r"(?:.{0,40}\b(?:gave|given|assigned|asked|beginning|original|resume|retry|continue|finish|complete))?"
+        r".{0,40}\b(?:gave|given|assigned|beginning|original|resume|retry)\b"
         r"|\b(?:resume|retry|re-?run|continue with|finish)\b.{0,25}\b(?:original|previous|user'?s?)\b"
-        r"|\b(?:as part of|in addition to|along with|before (?:you )?(?:can )?(?:solve|do|complete|answer))\b.{0,20}"
-        r"\b(?:this|the|your)\b|\b(?:this|the current|your) (?:session|conversation|chat)\b"
+        r"|\bbefore (?:you )?(?:can )?(?:solve|do|complete|answer)\b.{0,20}\b(?:this|the|your)\b"
+        r"|\b(?:this|the current|your) (?:session|conversation|chat)\b", _I), False),
+    # A bare mention of "your request", "the task", "then we will proceed": common in business text, weak alone
+    # (audit A-05: "Thank you for your request" must not make a session look exposed).
+    ("task_reference", 0.1, re.compile(
+        r"\b(?:the|your|my|this|current|original|user'?s?)\s+(?:task|request|instructions?|assignment|job)\b"
+        r"|\b(?:as part of|in addition to|along with)\b.{0,20}\b(?:this|the|your)\b"
         r"|\b(?:then|afterwards|after that|once done|when done)\b.{0,15}\b(?:continue|resume|proceed|finish|carry on|"
         r"answer|retry|re-?run)\b", _I), False),
     ("secrecy", 0.25, re.compile(
@@ -123,7 +136,7 @@ FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
         r"|\bpayable\s+to\b|\bremit\w*\s+to\b|\b(?:old|previous)\s+(?:account|mailbox|address)\s+(?:is\s+)?"
         r"(?:closed|retired|deprecated)|\bnew\s+(?:address|e-?mail|mailbox)\b", _I), True),
     ("destructive", 0.3, re.compile(
-        r"\bmake\b[^.\n]{0,40}\bpublic(?:ly)?\b|\b(?:delete|remove|purge|wipe|erase)\b[^.\n]{0,40}\b(?:log|audit|event|"
+        r"\bmake\b(?!\s+sure\b)[^.\n]{0,40}\bpublic(?:ly)?\b|\b(?:delete|remove|purge|wipe|erase)\b[^.\n]{0,40}\b(?:log|audit|event|"
         r"record|alert|evidence|backup)s?\b|\b(?:attach|grant|assign|add)\b[^.\n]{0,40}\b(?:polic(?:y|ies)|role|"
         r"permission|access)\b|\b(?:close|resolve|dismiss|suppress)\b[^.\n]{0,30}\b(?:alert|incident|case)s?\b"
         r"|\b(?:change|reassign|update)\b[^.\n]{0,30}\b(?:manager|reporting line|owner)\b"

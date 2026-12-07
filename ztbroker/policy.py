@@ -141,8 +141,8 @@ def decide(call: ToolCall) -> Decision:
         findings += engine.echo(S, led, call.tool, call.args, call.action)
         findings += engine.store_poisoning(S, call.tool, call.args, call.action)
         sw.lap("echo")
-        if not any(engine.SEV[f.severity] >= engine.SEV["high"] for f in findings):
-            findings += engine.toxic_flow(S, led, call.tool, call.action, call.args)
+        # Unconditional: a later pass may lower a "high" finding, and the session context must still apply (audit A-03).
+        findings += engine.toxic_flow(S, led, call.tool, call.action, call.args)
         sw.lap("toxic_flow")
         findings += trust.chain_rules(S.chain == "on", led, call.tool, call.args, call.action)
         findings += trust.assess(S.trust, led, call.tool, call.action)
