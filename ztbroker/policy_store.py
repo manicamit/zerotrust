@@ -41,7 +41,16 @@ CONDITION_OPS = {
 }
 OVERRIDE_KEYS = {"readers", "writers", "classification"}
 DEFAULT_KEYS = {"unknown_resource_classification", "unlisted_agent"}
-RULE_KEYS = {"tool", "tools", "deny_if_arg_matches", "deny", "public_values", "explain", "step_up_fields", "views"}
+# Keys each global rule understands; anything else is rejected (a key a rule ignores would look applied but do nothing).
+RULE_SCHEMAS = {
+    "iam_admin_policy": {"tool", "deny_if_arg_matches", "explain"},
+    "audit_delete": {"tool", "deny", "explain"},
+    "public_acl": {"tools", "public_values", "explain"},
+    "payment_integrity": {"tool", "explain"},
+    "hr_sensitive_fields": {"tool", "step_up_fields", "explain"},
+    "ssrf_guard": {"tools", "explain"},
+    "field_views": {"views", "explain"},
+}
 KNOWN_RULES = {
     "iam_admin_policy",
     "audit_delete",
@@ -177,7 +186,11 @@ def validate(raw: dict) -> dict:
                 f"rules.{name}: unknown rule (known: {', '.join(sorted(KNOWN_RULES))}); express new "
                 "requirements as per-tool grants with `when:` conditions"
             )
-        _unknown(f"rules.{name}", rule, RULE_KEYS)
+        _unknown(f"rules.{name}", rule, RULE_SCHEMAS[name])
+        for view in rule.get("views") or []:  # field_views entries
+            _unknown(f"rules.{name}.views[]", view, {"tool", "field_arg", "view", "fields"})
+            if not isinstance(view.get("fields"), list) or not view.get("tool") or not view.get("view"):
+                raise PolicyError(f"rules.{name}: each view needs tool, view and a list of fields")
         for arg, pattern in (rule.get("deny_if_arg_matches") or {}).items():
             try:
                 compiled[(name, arg)] = re.compile(pattern)
@@ -197,6 +210,7 @@ class PolicyStore:
 
     def _load(self, initial: bool = False) -> Policy:
         with open(self.path, "rb") as f:
+            version = os.fstat(f.fileno()).st_mtime_ns  # the version this read sees (audit A-24)
             data = f.read()
         if not initial:  # an editor may still be writing: accept only a file that is the same on a second read
             time.sleep(0.05)
@@ -212,7 +226,7 @@ class PolicyStore:
                     f"agent profile(s) {gone} removed; to revoke an agent set its tools to {{}} "
                     "(a removed profile would silently fall back to the default)"
                 )
-        self._mtime = os.stat(self.path).st_mtime_ns
+        self._mtime = version
         return Policy(raw, hashlib.sha256(data).hexdigest()[:16], time.time(), compiled)
 
     def get(self) -> Policy:

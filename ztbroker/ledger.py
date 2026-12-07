@@ -237,6 +237,9 @@ class Ledger:
     risk: float = 0.0
     locked: bool = False  # adaptive-trust lockdown reached: no egress for the rest of the run
     tool_counts: dict = field(default_factory=dict)  # non-blocked calls per tool in this run (policy `_count`)
+    # Hooks run in worker threads and an agent may issue parallel calls in one run: every hook holds this lock while
+    # it reads and updates the ledger (audit A-25).
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
     untrusted_shingles: set = field(default_factory=set)  # 5-word hashes of authored text read (forward detection)
     instructed_shingles: set = field(default_factory=set)  # 5-word hashes of injected spans in outsider-written data
     external_shingles: set = field(default_factory=set)  # 5-word hashes of all outsider-written text read
@@ -265,6 +268,12 @@ class Ledger:
         self.max_level_read = max(self.max_level_read, level)
         parsed = parse_output(output)
         echo_tail: set[str] = set()
+        # record id per top-level record, built once (audit A-15: a per-leaf scan was quadratic)
+        owners = {
+            leaf.path.rsplit(".", 1)[0] if "." in leaf.path else "": norm(leaf.value)
+            for leaf in parsed.leaves
+            if leaf.path == "id" or leaf.path.endswith("].id")
+        }
         for leaf in parsed.leaves:
             # Authored text is untrusted: prose, authored fields (notes, description, body...), any unstructured
             # output, and every non-system field of a resource that holds externally written content.
@@ -318,7 +327,7 @@ class Ledger:
             secrets = secret_atoms(leaf.value)
             sh = shingles(leaf.value) if leaf.free_text else set()
             if level >= catalog.LEVELS["confidential"]:
-                owner = self._owner_of(parsed, leaf.path)
+                owner = owners.get(leaf.path.split(".", 1)[0] if leaf.path.startswith("[") else "")
                 for a in secrets:
                     self.sensitive[a] = max(level, self.sensitive.get(a, -1))
                     self.sensitive_src[a] = catalog.owner(resource)
@@ -326,7 +335,7 @@ class Ledger:
                         self.sensitive_owner[a] = owner
                 for h in sh:
                     self.sens_shingles[h] = max(level, self.sens_shingles.get(h, -1))
-            else:
+            elif not authored:  # outsider- or employee-written text never declassifies a value (audit A-12)
                 self.lowclass |= secrets
             if not (authored and external):  # attacker-writable text never seeds the cross-run store (IR-12)
                 GLOBAL.add(secrets, sh, level)
@@ -349,14 +358,6 @@ class Ledger:
             # step-up, never a block.
             self.instructed_tail |= atoms_in(tail) - self.intent - self.instructed
             self.injections.append({"score": f.score, "level": f.level, "reasons": f.reasons, "tool": tool})
-
-    def _owner_of(self, parsed, path: str) -> str | None:
-        """The record id a leaf belongs to (e.g. the customer a profile describes), for data-owner exceptions."""
-        prefix = path.split(".", 1)[0] if path.startswith("[") else ""
-        for leaf in parsed.leaves:
-            if leaf.path in (f"{prefix}.id" if prefix else "id",):
-                return norm(leaf.value)
-        return None
 
     def _index_records(self, data) -> None:
         items = data if isinstance(data, list) else [data]

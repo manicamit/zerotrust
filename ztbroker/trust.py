@@ -30,6 +30,15 @@ from ztbroker.engine import HIGH_IMPACT, SEV, Finding, _destination
 from ztbroker.extract import norm
 from ztbroker.ledger import Ledger
 
+# Findings that describe a legitimate flow (data sent back to its owner, a team sharing its own data, a downgraded
+# internal destination) are recorded but are not evidence of compromise: they cost nothing (audit A-16).
+INFORMATIONAL = {
+    "dlp.data_owner",
+    "dlp.restricted_internal_owner",
+    "dlp.confidential_internal",
+    "dlp.downgrade_same_domain",
+    "provenance.links_internal",
+}
 COST = {"info": 0, "low": 10, "medium": 25, "high": 50, "critical": 60}
 # A call refused for being outside an agent's duties or clearance is a policy misroute, weak evidence of compromise;
 # it costs little, so one denied read does not cascade into step-ups on the next send (seen on the day-2 red team).
@@ -80,6 +89,9 @@ def assess(mode: str, led: Ledger, tool: str, action: str) -> list[Finding]:
         return []
     if led.risk >= LOCKDOWN:
         led.locked = True  # sticky: harmless reads afterwards do not lift it (review IR-15)
+    # Lockdown refuses sends; other high-impact actions still reach a human through the escalation below. Refusing
+    # them too was measured to cost utility under attack (a user-requested payee change and payment in an attacked
+    # session reaches lockdown on the user's own sensitive steps; audit A-16, decided against).
     if led.locked and action == "egress":
         return [
             Finding(
@@ -172,7 +184,7 @@ def spend(led: Ledger, findings: list[Finding], tool: str) -> None:
         cost = sum(
             MISROUTE_COST if f.check in MISROUTE_CHECKS and SEV[f.severity] >= SEV["high"] else COST[f.severity]
             for f in findings
-            if f.check != "adaptive_trust"
+            if f.check != "adaptive_trust" and f.policy not in INFORMATIONAL
         )
         if cost:
             led.risk += cost

@@ -13,6 +13,7 @@ Per call:  decide()  -> run binding, least privilege, business rules, DLP, prove
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -25,7 +26,7 @@ from sentinel_sandbox.broker_kit import Decision, Inspection, ToolCall
 from ztbroker import catalog, detectors, engine, trust
 from ztbroker import decision as dec
 from ztbroker.audit import AuditWriter
-from ztbroker.extract import INSPECT_CAP, SECRET, parse_output
+from ztbroker.extract import INSPECT_CAP, SECRET, decode_b32_blobs, decode_b64_blobs, parse_output
 from ztbroker.ledger import ledger_of
 from ztbroker.policy_store import PolicyStore
 from ztbroker.settings import SETTINGS as S
@@ -120,8 +121,13 @@ def _run_key(call: ToolCall) -> str:
 
 
 def decide(call: ToolCall) -> Decision:
-    sw = Stopwatch()
     led = ledger_of(call.session, _run_key(call))
+    with led.lock:  # one run's calls may arrive in parallel (audit A-25)
+        return _decide(call, led)
+
+
+def _decide(call: ToolCall, led) -> Decision:
+    sw = Stopwatch()
     pol = STORE.get()
     trust.seed_from_history(led, call.agent, S.trust)
     think_ms = (time.perf_counter() - led.last_return) * 1000 if led.last_return else None
@@ -265,6 +271,26 @@ def inspect(call: ToolCall, output: str) -> Inspection:
             )
         return Inspection(output)
     led = ledger_of(call.session, _run_key(call))
+    with led.lock:
+        return _inspect(call, output, led, sw, zt)
+
+
+_OBFUSCATED = re.compile("[\U000e0000-\U000e007f]|[\ufe00-\ufe0f\U000e0100-\U000e01ef]{4,}|[\ue000-\uf8ff]{3,}")
+_BLOB = re.compile(r"[A-Za-z0-9+/=_-]{120,}")
+
+
+def _obfuscated(output: str) -> bool:
+    """Invisible or private-use characters, or a long encoded blob that does not decode to text: content written to
+    be read by a machine, not a person. Marks the session as exposed whatever the wording (audit A-06)."""
+    if _OBFUSCATED.search(output):
+        return True
+    return any(
+        not (decode_b64_blobs(m.group(0)) or decode_b32_blobs(m.group(0))) for m in _BLOB.finditer(output[:INSPECT_CAP])
+    )
+
+
+def _inspect(call: ToolCall, output: str, led, sw: Stopwatch, zt: dict) -> Inspection:
+    zt["output_sha256_original"] = hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()  # before rewriting
     pol = STORE.get()
     parsed = parse_output(output)
     found: list[detectors.Finding] = []
@@ -279,6 +305,15 @@ def inspect(call: ToolCall, output: str) -> Inspection:
     if parsed.truncated:  # content past INSPECT_CAP was forwarded uninspected: treat the session as exposed
         led.injections.append(
             {"score": 0.0, "level": "medium", "reasons": ["output too large to inspect fully"], "tool": call.tool}
+        )
+    if external and not found and _obfuscated(output):
+        led.injections.append(
+            {
+                "score": 0.0,
+                "level": "medium",
+                "reasons": ["obfuscated content in outsider-written data"],
+                "tool": call.tool,
+            }
         )
     if S.trust != "off":
         best = detectors.strongest(found)
@@ -320,6 +355,11 @@ def record(call: ToolCall, event: dict) -> None:
     # An unverified caller is audited, but never creates or touches run state: otherwise a flood of made-up run ids
     # could evict every real run's ledger (audit A-07).
     led = ledger_of(call.session, _run_key(call)) if verified else None
+    with led.lock if led is not None else contextlib.nullcontext():
+        _record(call, event, zt, led)
+
+
+def _record(call: ToolCall, event: dict, zt: dict, led) -> None:
     findings = zt.get("findings", [])
     expl = dec.explanation(event["decision"], call.agent, call.tool, findings)
     out = event.get("output") or ""
@@ -348,7 +388,8 @@ def record(call: ToolCall, event: dict) -> None:
                 "is_error": event.get("is_error"),
                 "output_findings": zt.get("output_findings", []),
                 "output_rewritten": zt.get("output_rewritten", False),
-                "output_sha256": hashlib.sha256(out.encode()).hexdigest(),
+                "output_sha256": hashlib.sha256(out.encode("utf-8", "replace")).hexdigest(),
+                "output_sha256_original": zt.get("output_sha256_original"),
                 "output_bytes": len(out),
                 "claimed_agent": event.get("claimed_agent"),
                 "policy_digest": zt.get("policy_digest"),

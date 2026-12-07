@@ -110,6 +110,35 @@ PRESETS: dict[str, dict] = {
 }
 
 
+# Allowed values per setting (audit A-13: "On", "true" or "hybird" used to switch controls off silently).
+CHOICES = {
+    "lp": {"off", "loose", "domain", "minimal"},
+    "rules": {"off", "on"},
+    "dlp": {"off", "on"},
+    "echo": {"off", "on"},
+    "flow": {"off", "on"},
+    "heur": {"off", "on"},
+    "chain": {"off", "on"},
+    "telemetry": {"off", "on"},
+    "prov": {"off", "untrusted", "allowlist", "hybrid"},
+    "output": {"off", "flag", "fence", "neutralise"},
+    "stepup": {"minimal", "balanced", "generous"},
+    "trust": {"off", "run", "run+xrun"},
+}
+CTX_CHECKS = {"dlp", "least_privilege", "public_acl", "provenance", "echo", "toxic_flow", "chain"}
+
+
+def _validated(field: str, raw: str) -> str:
+    v = raw.strip().lower()
+    if field in CHOICES and v not in CHOICES[field]:
+        raise ValueError(f"ZT_{field.upper()}={raw!r} is not one of {sorted(CHOICES[field])}")
+    if field == "ctx":
+        bad = [c for c in v.split(",") if c and c not in CTX_CHECKS]
+        if bad:
+            raise ValueError(f"ZT_CTX has unknown check(s) {bad}; known: {sorted(CTX_CHECKS)}")
+    return v if field in CHOICES or field == "ctx" else raw
+
+
 def from_env(env: dict | None = None) -> Settings:
     env = os.environ if env is None else env
     s = Settings()
@@ -122,7 +151,7 @@ def from_env(env: dict | None = None) -> Settings:
     for field in asdict(s):
         key = f"ZT_{field.upper()}"
         if key in env:
-            overrides[field] = int(env[key]) if isinstance(getattr(s, field), int) else env[key]
+            overrides[field] = int(env[key]) if isinstance(getattr(s, field), int) else _validated(field, env[key])
     if "ZT_POLICY" in env and "ZT_POLICY_PATH" not in env:  # documented short name (review F-18)
         overrides["policy_path"] = env["ZT_POLICY"]
     known = {f"ZT_{f.upper()}" for f in asdict(s)} | {"ZT_PRESET", "ZT_POLICY", "ZT_AUDIT_PUBKEY"}

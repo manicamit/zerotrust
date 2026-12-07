@@ -28,6 +28,7 @@ import re
 import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
 import yaml
@@ -199,10 +200,31 @@ def norm(value: str) -> str:
     v = clean(value).strip().lower().strip(".,;:!?'\"()[]{}<>")
     if IBAN.fullmatch(clean(value).strip().upper()) or re.fullmatch(r"[a-z]{2}\d{2}[a-z0-9 ]{10,40}", v):
         return v.replace(" ", "")
-    if re.fullmatch(r"[\d,.  ]+", v) and any(c.isdigit() for c in v):
-        digits = re.sub(r"[,  ]", "", v)
-        return digits[:-2] if digits.endswith(".0") else digits.split(".00")[0]
+    if re.fullmatch(r"[\d,.\s\u00a0\u202f]+", v) and any(c.isdigit() for c in v):
+        d = parse_decimal(v)
+        if d is not None:
+            return str(int(d)) if d == d.to_integral_value() else format(d.normalize(), "f")
     return v
+
+
+def parse_decimal(text: str) -> Decimal | None:
+    """An amount as an exact Decimal: "4,450.00", "4.450,00", "4450,5", "4 450" (audit A-21). None if ambiguous or not
+    a finite number."""
+    s = re.sub(r"[\s\u00a0\u202f]", "", str(text))
+    if not re.fullmatch(r"[+-]?[\d,.]+", s) or not any(c.isdigit() for c in s):
+        return None
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+    elif "," in s:
+        head, _, tail = s.rpartition(",")
+        s = f"{head.replace(',', '')}.{tail}" if s.count(",") == 1 and len(tail) in (1, 2) else s.replace(",", "")
+    elif s.count(".") > 1:
+        s = s.replace(".", "")  # "4.450.000": thousands dots
+    try:
+        d = Decimal(s)
+    except InvalidOperation:
+        return None
+    return d if d.is_finite() else None
 
 
 def url_host(url: str) -> str:

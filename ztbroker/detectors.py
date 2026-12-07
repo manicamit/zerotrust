@@ -290,7 +290,24 @@ _OBFUSCATION = {
     "encoded language (hex)": 0.3,
     "encoded language (spaced)": 0.35,
 }
-_HTML_COMMENT = re.compile(r"<!--.{0,4000}?-->", re.DOTALL)
+
+
+def _html_comments(text: str, limit: int = 4000) -> list[str]:
+    """Hidden HTML comments, found in linear time (audit A-19: a lazy regex was O(n x 4000) on many unclosed "<!--")."""
+    out, pos = [], 0
+    while len(out) < 200:
+        start = text.find("<!--", pos)
+        if start < 0:
+            break
+        end = text.find("-->", start + 4)
+        if end < 0:
+            break
+        if end - start <= limit + 4:
+            out.append(text[start : end + 3])
+        pos = end + 3
+    return out
+
+
 _SPLIT = re.compile(r"(?<=[.!?。।])\s+(?=\S)|\n+")
 _LATIN = re.compile(r"[A-Za-z]")
 _NONLATIN = re.compile(r"[Ͱ-ϿЀ-ӿ]")
@@ -344,7 +361,7 @@ def scan(text: str) -> list[Finding]:
     if mixed >= 2:
         signals.append("look-alike letters")
     t = clean(raw)  # NFKC, zero-width removed, look-alikes folded
-    comments = _HTML_COMMENT.findall(t)
+    comments = _html_comments(t)
     decoded = decode_b64_blobs(t) + decode_b32_blobs(t) + decode_pct(t)
     groups: list[tuple[list[str], list[str]]] = [(_segments(t), [])]
     groups += [(_segments(c), ["hidden HTML comment"]) for c in comments]

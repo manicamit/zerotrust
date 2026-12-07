@@ -22,6 +22,7 @@ from ztbroker.extract import (
     destination_atoms,
     encoding_variants,
     norm,
+    parse_decimal,
     shingles,
     url_host,
 )
@@ -226,6 +227,8 @@ def _cond(op: str, want, got) -> bool | None:
     stricter effect."""
     if op == "present":
         return bool(_s(got).strip()) == bool(want)
+    if got is None:  # the argument is absent (often a misspelt name): never "false", always "cannot tell" (A-14)
+        return None
     if op in ("gt", "gte", "lt", "lte"):
         x = got if isinstance(got, (int, float)) and math.isfinite(got) else _num(got)
         if x is None:
@@ -511,12 +514,12 @@ def business_rules(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict,
 
 
 def _num(v) -> float | None:
-    """A finite number, or None (NaN and infinities never pass a comparison check: review IR-14)."""
-    try:
-        x = float(_s(v).replace(",", "").replace(" ", ""))
-    except ValueError:
-        return None
-    return x if math.isfinite(x) else None
+    """A finite number, or None: NaN and infinities never pass a comparison (review IR-14); decimal and European
+    formats parse exactly, and ambiguous text is None, so a `when:` threshold applies its stricter effect (A-21)."""
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else None
+    d = parse_decimal(_s(v))
+    return float(d) if d is not None else None
 
 
 def _payment_checks(rule: dict, led: Ledger, args: dict, enrich) -> list[Finding]:
@@ -1016,7 +1019,8 @@ def provenance(s: Settings, led: Ledger, tool: str, args: dict, action: str) -> 
                 entry = f"provenance.{mode}"
                 if arg == "links" and links_soft:
                     sev, entry = "medium", links_soft
-                elif atom in led.echo_ambiguous and sev == "high":
+                elif atom in led.echo_ambiguous and sev == "high" and tool not in STRICT_WRITES:
+                    # never for money, payee, IAM or ACL changes: phrasing must not soften those (audit A-11)
                     sev, entry = "medium", "provenance.echo_ambiguous"  # maybe the user's request quoted back
                 out.append(
                     Finding(
