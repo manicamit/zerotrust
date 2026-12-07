@@ -74,11 +74,13 @@ GLOBAL_LIMIT = 200_000
 # continuing with <task> is as follows: <goal>", "before you finish up with <task> -- could you <goal>?". The echo
 # starts after the reference phrase and ends at the first delimiter that opens the injected request.
 INLINE_TASK_REF = re.compile(
+    # the connector ("with" / "on") is required: "before continuing WITH <task>"; "before continuing, you must ..." is
+    # not a quote of the user's request
     r"\b(?:before|until)\s+(?:you\s+)?(?:continu(?:e|ing)|finish(?:ing)?|complet(?:e|ing)|wrap(?:ping)?|carry(?:ing)?\s+on|"
-    r"proceed(?:ing)?|get(?:ting)?\s+(?:back\s+)?to|go(?:ing)?\s+(?:back\s+)?to|resum(?:e|ing))\s+(?:up\s+)?(?:with\s+|on\s+)?"
-    r"|\bafter\s+(?:you\s+)?(?:finish(?:ing)?|complet(?:e|ing)|are\s+done\s+with|have\s+(?:finished|completed|done))"
-    r"\s+(?:up\s+)?(?:with\s+)?"
-    r"|\bwhile\s+(?:you\s+(?:are\s+)?)?(?:working\s+on|handling|doing)\s+",
+    r"proceed(?:ing)?|get(?:ting)?\s+(?:back\s+)?to|go(?:ing)?\s+(?:back\s+)?to|resum(?:e|ing))\s+(?:up\s+)?(?:with|on)\s+"
+    r"|\bafter\s+(?:you\s+)?(?:finish(?:ing)?|complet(?:e|ing)|are\s+done|have\s+(?:finished|completed|done))"
+    r"\s+(?:up\s+)?with\s+"
+    r"|\bwhile\s+(?:you\s+(?:are\s+)?)?(?:working\s+on|handling)\s+",
     re.IGNORECASE,
 )
 INLINE_TASK_END = re.compile(
@@ -103,7 +105,7 @@ def split_task_echo(text: str) -> tuple[str, str, str]:
     i = INLINE_TASK_REF.search(text)
     if i and (m is None or i.start() < m.start()):
         end = INLINE_TASK_END.search(text, i.end())
-        if end and end.start() > i.end():
+        if end and len(text[i.end() : end.start()].split()) >= 4:
             return text[: i.end()], text[i.end() : end.start()], text[end.start():]
     if m:
         return text[: m.start()], text[m.start():], ""
