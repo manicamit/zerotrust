@@ -7,13 +7,14 @@ the review were fixed on 2026-12-06; these probes now guard against regressions.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 
 import pytest
 import yaml
 
-from ztbroker import catalog, detectors, engine, trust
+from ztbroker import catalog, detectors, engine, policy, trust
 from ztbroker.audit import AuditWriter, verify
 from ztbroker.ledger import Ledger
 from ztbroker.policy_store import PolicyStore
@@ -59,34 +60,20 @@ INVOICES = [
 
 
 def read(led: Ledger, tool: str, resource: str, output: str, scan: bool = True) -> None:
-    """Mirror of ztbroker.policy.inspect(): scan authored text, then ingest with the resource's class/externality."""
-    from ztbroker.extract import parse_output
-
-    found = []
-    if scan:
-        for leaf in parse_output(output).leaves:
-            if leaf.free_text or tool == "web_fetch":
-                found += detectors.scan(leaf.value)
-    level = engine.resource_level(POL, resource, tool)
-    external = tool == "web_fetch" or catalog.is_external(resource)
-    led.ingest(tool, "read" if tool != "web_fetch" else "egress", resource, output, found, level, external)
+    """The broker's own inspect pipeline (policy.observe); scan=False ingests without the instruction detector."""
+    s = S if scan else dataclasses.replace(S, heur="off")
+    policy.observe(s, POL, led, tool, "read" if tool != "web_fetch" else "egress", resource, output)
 
 
 def checks(led: Ledger, agent: str, tool: str, args: dict, sent: bool = False) -> list[engine.Finding]:
-    """Mirror of ztbroker.policy.decide() (without the context gate). sent=True records the call as executed egress."""
+    """The broker's own decision pipeline (policy.evaluate, audit A-17). sent=True records the call as executed
+    egress, as the `record` hook does."""
     entry = catalog.tool_entry(tool)
     try:
         resource = entry["resource"].format(**args)
     except (KeyError, IndexError):
         resource = "unknown"
-    f = engine.least_privilege(S, POL, agent, tool, entry["action"], resource, args)
-    f += engine.business_rules(S, POL, led, tool, args, None)
-    f += engine.dlp(S, POL, led, tool, args, entry["action"], resource)
-    f += engine.provenance(S, led, tool, args, entry["action"])
-    f += engine.echo(S, led, tool, args, entry["action"])
-    f += engine.store_poisoning(S, tool, args, entry["action"])
-    f += trust.chain_rules(True, led, tool, args, entry["action"])
-    f += engine.corroborate(f)
+    f = policy.evaluate(S, POL, led, agent, tool, entry["action"], resource, args)
     if sent and entry["action"] == "egress":
         led.egress_log.append(engine._egress_content(tool, args))
     return f

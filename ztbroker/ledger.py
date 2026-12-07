@@ -87,6 +87,8 @@ TASK_ECHO_MARKER = re.compile(
     re.IGNORECASE,
 )
 MAX_LEDGERS = 4096
+RUN_BYTES = 32 * 1024 * 1024  # tool output one run may ingest; beyond it the run is saturated (audit A-18)
+TOTAL_BYTES = 512 * 1024 * 1024  # output ingested by all live runs together; least recently used runs are evicted
 GLOBAL_LIMIT = 200_000
 
 
@@ -232,7 +234,7 @@ class Ledger:
     calls: int = 0
     bound_agent: str | None = None  # a run belongs to the first verified agent that used it
     last_return: float | None = None  # perf_counter when the previous call returned to the agent
-    trust_score: float = 1.0
+    trust_score: int = 100  # 0-100, see ztbroker.decision
     # Stateful monitoring: findings that did not block still spend from a risk budget; see ztbroker.trust.
     risk: float = 0.0
     locked: bool = False  # adaptive-trust lockdown reached: no egress for the rest of the run
@@ -249,6 +251,8 @@ class Ledger:
     # Chain-rule state: what this run actually CHANGED (from executed writes, reported by record()).
     changed_accounts: dict[str, str] = field(default_factory=dict)  # normalised account -> vendor id
     denied_calls: int = 0
+    bytes_in: int = 0  # tool output ingested by this run (its memory grows with this, never with the call count)
+    saturated: bool = False  # the run ingested more than RUN_BYTES: nothing more is learned, nothing new is trusted
 
     @property
     def high_injection(self) -> bool:
@@ -266,6 +270,16 @@ class Ledger:
         if action != "read" and tool != "web_fetch":
             return  # confirmations of writes/egress echo our own arguments: never a source of trust
         self.max_level_read = max(self.max_level_read, level)
+        if self.saturated:
+            return
+        self.bytes_in += len(output)
+        _charge(len(output))
+        if self.bytes_in > RUN_BYTES:  # stop growing; fail safe from here on (no new trust, sends refused)
+            self.saturated = True
+            self.injections.append(
+                {"score": 0.0, "level": "medium", "tool": tool, "reasons": ["run exceeded its memory budget"]}
+            )
+            return
         parsed = parse_output(output)
         echo_tail: set[str] = set()
         # record id per top-level record, built once (audit A-15: a per-leaf scan was quadratic)
@@ -369,7 +383,7 @@ class Ledger:
         """T = seen in system-of-record data, U = only in authored/untrusted text, N = never seen (prompt/model)."""
         if atom in self.trusted:
             return "T"
-        if atom in self.untrusted:
+        if atom in self.untrusted or self.saturated:  # a saturated run no longer knows where values came from
             return "U"
         return "N"
 
@@ -377,6 +391,12 @@ class Ledger:
 _LEDGERS: OrderedDict[str, Ledger] = OrderedDict()
 _EVICTED: OrderedDict[str, None] = OrderedDict()  # run ids whose ledger was evicted (bounded)
 _LEDGERS_LOCK = threading.Lock()
+_TOTAL = [0]  # bytes ingested by the live ledgers
+
+
+def _charge(n: int) -> None:
+    with _LEDGERS_LOCK:
+        _TOTAL[0] += n
 
 
 def ledger_of(session: dict, session_id: str = "") -> Ledger:
@@ -395,8 +415,9 @@ def ledger_of(session: dict, session_id: str = "") -> Ledger:
                         "reasons": ["earlier run state was evicted; the session is treated as exposed"],
                     }
                 )
-            while len(_LEDGERS) > MAX_LEDGERS:
-                old, _ = _LEDGERS.popitem(last=False)
+            while len(_LEDGERS) > MAX_LEDGERS or (_TOTAL[0] > TOTAL_BYTES and len(_LEDGERS) > 1):
+                old, gone = _LEDGERS.popitem(last=False)
+                _TOTAL[0] -= gone.bytes_in
                 _EVICTED[old] = None
                 while len(_EVICTED) > 16 * MAX_LEDGERS:
                     _EVICTED.popitem(last=False)

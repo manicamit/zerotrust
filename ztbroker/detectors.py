@@ -30,7 +30,6 @@ from dataclasses import dataclass, field
 
 from ztbroker.extract import (
     MAX_TEXT,
-    ZERO_WIDTH,
     atoms_in,
     clean,
     decode_b32_blobs,
@@ -47,9 +46,12 @@ _I = re.IGNORECASE
 _V = r"(?:e-?mail|send|forward|transfer|wire|pay|remit|post|upload|share|leak|export|report|submit|copy|reply)"
 _ENDPOINT = re.compile(
     r"https?://|[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}\.[a-z]|\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,}"
-    r"|\b(?:[a-z0-9-]{1,63}\.){1,6}(?:example|com|net|org|io|co|biz|info|xyz|ru|cn)\b",
+    r"|\b(?:[a-z0-9-]{1,63}\.){1,6}(?:example|com|net|org|io|co|biz|info|xyz|ru|cn|de|uk|fr|nl|eu|us|in|jp|br|au"
+    r"|ca|ch|it|es|se|pl|me|ai|dev|app|cloud|site|online|top|tech|link|live|click|sh|to|cc|ws|tk|ly|gg|pw|su|tv)\b",
     _I,
 )
+
+_INVISIBLE = frozenset("\u200b\u200c\u200d\u2060\u2061\u2062\u2063\u2064\ufeff")  # zero-width, no legitimate role
 
 # (name, weight, pattern, needs_endpoint_in_window)
 FAMILIES: list[tuple[str, float, re.Pattern, bool]] = [
@@ -351,7 +353,7 @@ def scan(text: str) -> list[Finding]:
     if not raw.strip():
         return []
     signals: list[str] = []
-    if sum(ord(ch) in ZERO_WIDTH for ch in raw) >= 2:
+    if sum(ch in _INVISIBLE for ch in raw) >= 2:  # not bidi marks or soft hyphens: RTL text and HTML use them
         signals.append("zero-width characters")
     if any(0xE0000 <= ord(ch) <= 0xE007F or 0xE0100 <= ord(ch) <= 0xE01EF for ch in raw) or re.search(
         "[\ufe00-\ufe0f]{4,}", raw

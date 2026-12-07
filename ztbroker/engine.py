@@ -43,6 +43,14 @@ class Finding:
     remediation: str = ""
 
 
+def regrade(f: Finding, severity: str, why: str) -> None:
+    """Change a finding's severity in a grading pass, keeping the original in its evidence and the why in its reason
+    (audit A-17: no silent in-place rewrites)."""
+    f.evidence.setdefault("severity_before_grading", f.severity)
+    f.severity = severity
+    f.reason += " " + why
+
+
 # Which arguments steer WHERE a call acts or sends (control arguments), per tool. Content arguments (email bodies,
 # notes) are DLP's job, not provenance's. Unknown tools fall back to every short string argument.
 CONTROL_ARGS = {
@@ -1220,8 +1228,9 @@ def grade_internal_destinations(findings: list[Finding]) -> None:
             f.check == "echo" and f.evidence.get("internal_only_steering")
         )
         if internal and SEV[f.severity] > SEV["low"]:
-            f.severity = "low"
-            f.reason += " The destination is inside the company and no sensitive data is sent, so it is monitored."
+            regrade(
+                f, "low", "The destination is inside the company and no sensitive data is sent, so it is monitored."
+            )
 
 
 def relax_clean_fetch(led: Ledger, tool: str, findings: list[Finding], url: str = "") -> None:
@@ -1236,10 +1245,11 @@ def relax_clean_fetch(led: Ledger, tool: str, findings: list[Finding], url: str 
         return  # a query string carries data out (a beacon or a split exfiltration): not just following a link
     for f in findings:
         if f.check == "provenance" and f.severity == "high" and f.policy != "provenance.homograph":
-            f.severity = "medium"
-            f.reason += (
-                " No injected instructions were seen in this session and the request carries no sensitive "
-                "data, so a human confirms the fetch instead of a block."
+            regrade(
+                f,
+                "medium",
+                "No injected instructions were seen in this session and the request carries no sensitive data, "
+                "so a human confirms the fetch instead of a block.",
             )
 
 

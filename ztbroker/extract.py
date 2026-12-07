@@ -23,13 +23,15 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import functools
 import hashlib
 import re
+import threading
 import unicodedata
 import urllib.parse
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from functools import lru_cache
 
 import yaml
 
@@ -195,6 +197,11 @@ def clean(text: str) -> str:
     return unicodedata.normalize("NFKC", unsmuggle(text)).translate(ZERO_WIDTH).translate(_CONFUSABLE)
 
 
+def _upper_same_length(text: str) -> str:
+    """Upper-case without changing offsets: "ß".upper() is "SS", which would shift every later span (audit A-26)."""
+    return "".join(u if len(u := ch.upper()) == 1 else ch for ch in text)
+
+
 def norm(value: str) -> str:
     """Canonical comparison form of an atom."""
     v = clean(value).strip().lower().strip(".,;:!?'\"()[]{}<>")
@@ -303,7 +310,43 @@ def atoms_in(text: str, include_words: bool = False) -> set[str]:
     return _atoms(s[:MAX_TEXT], include_words)
 
 
-@lru_cache(maxsize=65536)
+class _ByteLRU:
+    """A least-recently-used cache bounded by the bytes of its keys, not their count (audit A-18: 65,536 entries of
+    up to 4 KB, or 2,048 parses of up to 64 KB plus their trees, had no real memory bound)."""
+
+    def __init__(self, fn, budget: int) -> None:
+        self.fn, self.budget, self.used = fn, budget, 0
+        self.data: OrderedDict = OrderedDict()
+        self.lock = threading.Lock()
+        functools.update_wrapper(self, fn)
+
+    def __call__(self, text: str, *rest):
+        key = (text, *rest)
+        with self.lock:
+            if key in self.data:
+                self.data.move_to_end(key)
+                return self.data[key]
+        value = self.fn(text, *rest)
+        with self.lock:
+            if key not in self.data:
+                self.data[key] = value
+                self.used += len(text)
+                while self.used > self.budget and self.data:
+                    (old, *_), _ = self.data.popitem(last=False)
+                    self.used -= len(old)
+        return value
+
+    def cache_clear(self) -> None:
+        with self.lock:
+            self.data.clear()
+            self.used = 0
+
+
+def _byte_lru(budget: int):
+    return lambda fn: _ByteLRU(fn, budget)
+
+
+@_byte_lru(16 * 1024 * 1024)  # 16 MB of cached texts (each at most CACHE_MAX_LEN), plus their atom sets
 def _atoms_cached(text: str, include_words: bool) -> frozenset[str]:
     return frozenset(_atoms(text, include_words))
 
@@ -321,7 +364,7 @@ def _atoms(text: str, include_words: bool = False, depth: int = 0) -> set[str]:
     # 4-digit groups and an email does not yield its local part as a "host".
     t = URL.sub(" ", t)
     t = EMAIL.sub(" ", t)
-    for start, end in [m.span() for m in IBAN.finditer(t.upper())]:  # upper() keeps offsets for these characters
+    for start, end in [m.span() for m in IBAN.finditer(_upper_same_length(t))]:
         t = t[:start] + " " * (end - start) + t[end:]
     found.update(norm(m.group(0)) for m in HOST.finditer(t) if not m.group(0)[0].isdigit())
     found.update(norm(m.group(0)) for m in IPV4.finditer(t))
@@ -434,7 +477,7 @@ def atoms_in_long(text: str) -> set[str]:
     return out
 
 
-@lru_cache(maxsize=2048)
+@_byte_lru(16 * 1024 * 1024)  # 16 MB of cached outputs (each at most MAX_TEXT), plus their parse trees
 def _parse_cached(text: str) -> ParsedOutput:
     return _parse(text)
 

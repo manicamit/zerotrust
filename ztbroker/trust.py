@@ -193,7 +193,19 @@ def spend(led: Ledger, findings: list[Finding], tool: str) -> None:
             led.denied_calls += 1
     else:
         led.risk = max(led.carried_risk, led.risk - CLEAN_READ_CREDIT)
-    led.trust_score = round(max(0.0, 1.0 - led.risk / LOCKDOWN), 2)
+    led.trust_score = trust_of(led.risk)
+
+
+def trust_of(risk: float) -> int:
+    """Trust on 0-100 (100 = no doubts, 0 = lockdown), the same scale as a call's risk score (audit A-20)."""
+    return max(0, min(100, round(100 * (1 - risk / LOCKDOWN))))
+
+
+def agent_trust(agent: str) -> int:
+    """The agent's trust across its recent runs (decaying history), on 0-100."""
+    with _xrun_lock:
+        score, ts = _xrun.get(agent, (0.0, time.time()))
+    return trust_of(_decayed(score, ts, time.time()))
 
 
 def note_injection(led: Ledger, level: str | None) -> None:

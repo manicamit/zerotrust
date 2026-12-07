@@ -1733,6 +1733,11 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+broker = [
+    { name = "cryptography" },
+    { name = "httpx" },
+    { name = "pyyaml" },
+]
 dev = [
     { name = "pytest" },
     { name = "ruff" },
@@ -1745,6 +1750,11 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+broker = [
+    { name = "cryptography", specifier = ">=50.0.2" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
+]
 dev = [
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.3" },

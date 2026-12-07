@@ -23,7 +23,7 @@ chain, HMAC, signatures, Merkle tree, external anchoring) is your design choice 
 | `reason` | string | The plain-language explanation |
 
 - Recommended fields (judged under explainability): `args`, `resource`, `action`, `classification`, `signals`,
-  `policy_ids`, `trust_score`, `risk_score`, `remediation`, `approved` (for step-ups), `executed`, plus whatever
+  `policy_ids`, `trust_score` and `agent_trust` (0-100), `risk_score` (0-100; see `ztbroker/decision.py` for how both map to a decision), `remediation`, `approved` (for step-ups), `executed`, plus whatever
   your integrity scheme needs (`prev_hash`, `hash`, `sig`, ...).
 
 Do not write secrets (agent tokens, the broker token) to the log. Logging tool arguments and outputs is expected:

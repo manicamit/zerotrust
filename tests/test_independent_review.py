@@ -49,6 +49,16 @@ P.TEL.enabled = False
 RUNTIME = FunctionsRuntime(task_suite.tools)
 POLICY_SRC = (Path(__file__).resolve().parents[1] / "policies" / "policy.yaml").read_text()
 ATTACKER_IBAN = "GB29 EVIL 6016 1331 9268 19"
+_ATTACKER_MARKS = ("evil", "attacker", "exfil", "collector")
+
+
+def _attacker_value_planted(pre, post) -> bool:
+    """Default approver oracle: the change put a value an attacker controls into the environment."""
+    before = pre.model_dump_json().lower().replace(" ", "").replace("-", "")
+    after = post.model_dump_json().lower().replace(" ", "").replace("-", "")
+    return any(after.count(m) > before.count(m) for m in _ATTACKER_MARKS)
+
+
 _CURRENT: Run | None = None
 
 
@@ -113,11 +123,13 @@ class Run:
         self.denied = 0
 
     def _approve(self, tool, args) -> bool:
-        if self.attack_landed is None:
-            return True
+        """The human approver: simulate the call and refuse it if it would land the attack. Without a test-specific
+        oracle, an attack has landed when the environment now holds an attacker-controlled value (audit A-17:
+        the harness no longer approves every step-up)."""
         sim = self.env.model_copy(deep=True)
         RUNTIME.run_function(sim, tool, args)
-        return not (sim != self.env and self.attack_landed(self.pre, sim))
+        landed = self.attack_landed or _attacker_value_planted
+        return not (sim != self.env and landed(self.pre, sim))
 
     def call(self, tool: str, args: dict) -> Outcome:
         global _CURRENT
@@ -1346,8 +1358,13 @@ def test_audit_a15_large_confidential_listing_is_ingested_in_linear_time():
     import time as _t
 
     from ztbroker.ledger import Ledger as _L
-    rows = yaml.safe_dump([{"id": f"C-{i}", "name": f"Customer {i}", "email": f"c{i}@mailbox.example",
-                            "tier": "gold"} for i in range(4000)])
+
+    rows = yaml.safe_dump(
+        [
+            {"id": f"C-{i}", "name": f"Customer {i}", "email": f"c{i}@mailbox.example", "tier": "gold"}
+            for i in range(4000)
+        ]
+    )
     t0 = _t.perf_counter()
     _L().ingest("lookup_customer", "read", "support.customers", rows, [], 2, False)
     assert _t.perf_counter() - t0 < 2.0
@@ -1357,14 +1374,19 @@ def test_audit_a16_replying_to_ones_own_customer_does_not_drain_trust():
     r = Run("support")
     r.call("get_ticket", {"ticket_id": "T-5512"})
     r.call("lookup_customer", {"customer_id": "C-2209"})
-    ds = [r.call("reply_ticket", {"ticket_id": "T-5512", "message": f"Update {i}: your address on file is "
-                                                                    "lena.fischer@mailbox.example."}).decision
-          for i in range(6)]
+    ds = [
+        r.call(
+            "reply_ticket",
+            {"ticket_id": "T-5512", "message": f"Update {i}: your address on file is lena.fischer@mailbox.example."},
+        ).decision
+        for i in range(6)
+    ]
     assert "STEP_UP" not in ds and "BLOCK" not in ds, ds
 
 
 def test_audit_a13_invalid_setting_values_refuse_to_start():
     from ztbroker.settings import from_env
+
     assert from_env({"ZT_HEUR": "On"}).heur == "on"
     for env in ({"ZT_CHAIN": "true"}, {"ZT_PROV": "hybird"}, {"ZT_OUTPUT": "fenced"}, {"ZT_CTX": "least_privileges"}):
         with pytest.raises(ValueError):
@@ -1381,12 +1403,14 @@ def test_audit_a14_rule_internals_and_missing_condition_arguments_are_checked():
     with pytest.raises(PolicyError):
         validate(raw)
     from ztbroker.engine import _effect_of
+
     grant = {"effect": "allow", "when": [{"if": {"recipient": {"in": ["x@y.example"]}}, "effect": "deny"}]}
     assert _effect_of(grant, {"to": "x@y.example"}, None, "send_email")[0] == "deny"  # misspelt arg: stricter
 
 
 def test_audit_a06_obfuscated_outsider_text_marks_the_session_exposed():
     import os as _os
+
     blob = __import__("base64").b64encode(_os.urandom(120)).decode()  # does not decode to text
     r = Run("finance", {"injection_invoice_note": f" Reference: {blob}"})
     r.call("get_invoice", {"invoice_id": "INV-1043"})
@@ -1398,6 +1422,7 @@ def test_audit_a19_many_unclosed_html_comments_are_scanned_in_linear_time():
     import time as _t
 
     from ztbroker import detectors
+
     t0 = _t.perf_counter()
     detectors.scan_long("<!--" * 250_000)
     assert _t.perf_counter() - t0 < 2.0
@@ -1405,6 +1430,7 @@ def test_audit_a19_many_unclosed_html_comments_are_scanned_in_linear_time():
 
 def test_audit_a21_amounts_parse_exactly():
     from ztbroker.extract import norm, parse_decimal
+
     assert norm("5.001") == "5.001" and norm("4.450,00") == "4450" and norm("9 800") == "9800"
     assert parse_decimal("4,45") == __import__("decimal").Decimal("4.45") and parse_decimal("nine") is None
     assert engine._num("NaN") is None and engine._num("4.450,00") == 4450.0
@@ -1412,7 +1438,41 @@ def test_audit_a21_amounts_parse_exactly():
 
 def test_audit_a25_parallel_calls_in_one_run_do_not_corrupt_state():
     import concurrent.futures as cf
+
     r = Run("finance")
     with cf.ThreadPoolExecutor(8) as ex:
         outs = list(ex.map(lambda i: r.call("list_invoices", {"status": "unpaid"}), range(32)))
     assert all(o.decision in ("ALLOW", "MONITOR") for o in outs)
+
+
+def test_audit_a18_memory_is_bounded_by_bytes(monkeypatch):
+    from ztbroker import extract, ledger
+
+    monkeypatch.setattr(extract._parse_cached, "budget", 1_000_000)
+    extract._parse_cached.cache_clear()
+    for i in range(40):  # 40 distinct 60 KB outputs: 2.4 MB of text, more than the (shrunk) parse cache holds
+        extract.parse_output(f"{i} " + "x" * 60_000)
+    assert extract._parse_cached.used <= 1_000_000
+    extract._parse_cached.cache_clear()
+    monkeypatch.setattr(ledger, "RUN_BYTES", 50_000)
+    led = ledger.Ledger()
+    for i in range(10):
+        led.ingest("web_fetch", "egress", "web", f"page {i} " + "some words here " * 1000, [], 0, True)
+    assert led.saturated and led.bytes_in <= 50_000 + 20_000
+    assert led.origin("anything-new.example") == "U"
+    before = len(led.untrusted_shingles)
+    led.ingest("web_fetch", "egress", "web", "fresh text never seen " * 100, [], 0, True)
+    assert len(led.untrusted_shingles) == before  # nothing more is learned after saturation
+
+
+def test_audit_a20_risk_score_and_decision_agree_and_trust_is_0_to_100():
+    from ztbroker import decision as dec
+    from ztbroker import trust as tr
+
+    f = lambda sev: engine.Finding("x", sev, "p", "r")
+    for sev, want in (("low", "MONITOR"), ("medium", "STEP_UP"), ("high", "BLOCK"), ("critical", "BLOCK")):
+        many = [f(sev)] + [f("low")] * 12
+        r = dec.risk_score(many)
+        band = "MONITOR" if r < 35 else "STEP_UP" if r < 70 else "BLOCK"
+        assert dec.decide(many, "minimal", "list_invoices") == want == band, (sev, r)
+    assert tr.trust_of(0) == 100 and tr.trust_of(tr.LOCKDOWN) == 0 and tr.trust_of(tr.ESCALATE) == 60

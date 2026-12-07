@@ -8,6 +8,17 @@ The step-up philosophy (ZT_STEPUP) only changes how MEDIUM and LOW findings map:
   balanced    BLOCK     BLOCK    STEP_UP   STEP_UP if the action is high-impact, else MONITOR
   generous    BLOCK     STEP_UP  STEP_UP   STEP_UP
 
+The same decision as scores (audit A-20, review IR-19). Both are on 0-100 and are written to every audit record:
+
+  call risk  (risk_score, from this call's findings; the bands ARE the severity lattice above)
+      0 ALLOW | 10-34 MONITOR (balanced: STEP_UP for high-impact tools) | 35-69 STEP_UP | 70-99 BLOCK
+      (generous: STEP_UP) | 100 BLOCK
+  trust      (trust_score for this session, agent_trust across the agent's recent runs; 100 = no doubts)
+      falls with every risky finding and injected instruction seen, recovers slowly on clean reads.
+      trust <= 60 adds a medium finding to high-impact calls (so they reach risk >= 35: STEP_UP);
+      trust 0 adds a high finding to sends (risk >= 70: BLOCK); an agent's history alone never takes a new run
+      below 50.
+
 Explanations are generated from the findings themselves (never by an LLM), so they are deterministic and faithful:
 what was decided, why (each signal), which policy entries applied, and what to do about it.
 """
@@ -34,12 +45,16 @@ def decide(findings: list[Finding], stepup: str, tool: str) -> str:
     return "MONITOR" if top >= SEV["low"] else "ALLOW"
 
 
+BAND_TOP = {"info": 0, "low": 34, "medium": 69, "high": 99, "critical": 100}
+
+
 def risk_score(findings: list[Finding]) -> int:
-    """0-100. Max finding weight plus a small bump per extra corroborating finding."""
+    """0-100: the strongest finding's weight plus a small bump per extra finding, never past its band, so the score
+    and the decision always agree (audit A-20)."""
     if not findings:
         return 0
-    w = sorted((WEIGHT[f.severity] for f in findings), reverse=True)
-    return min(100, w[0] + 5 * (len(w) - 1))
+    top = max(findings, key=lambda f: SEV[f.severity]).severity
+    return min(BAND_TOP[top], WEIGHT[top] + 5 * (len(findings) - 1))
 
 
 VERB = {

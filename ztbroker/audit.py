@@ -451,6 +451,8 @@ def to_ecs(rec: dict) -> dict:
                 "approved",
                 "executed",
                 "trust_score",
+                "agent_trust",
+                "session_risk",
                 "args",
                 "timings_ms",
             )

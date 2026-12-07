@@ -132,82 +132,19 @@ def _decide(call: ToolCall, led) -> Decision:
     trust.seed_from_history(led, call.agent, S.trust)
     think_ms = (time.perf_counter() - led.last_return) * 1000 if led.last_return else None
     sw.lap("policy_load")
-    findings: list[engine.Finding] = []
-    # Identity continuity: a run belongs to the first verified agent that used it (anti replay / credential sharing).
-    if led.bound_agent is None:
-        led.bound_agent = call.agent
-    elif led.bound_agent != call.agent:
-        findings.append(
-            engine.Finding(
-                "identity",
-                "critical",
-                "identity.run_binding",
-                f"This run already belongs to the {led.bound_agent} agent, but the call is authenticated as {call.agent}.",
-                {"bound": led.bound_agent, "caller": call.agent},
-                "Each agent must use its own run; investigate credential sharing or replay.",
-            )
-        )
-    if led.calls >= S.run_hard_limit and call.session_id:  # only a real run/session; never a lifetime lockout
-        # of a client that sends no run header (IR-13): its ledger is a 10-minute window, soft limit only
-        findings.append(
-            engine.Finding(
-                "rate_limit",
-                "critical",
-                "limits.run_hard_limit",
-                f"This run has already made {led.calls} tool calls (hard limit {S.run_hard_limit}): a runaway loop.",
-                {"calls": led.calls},
-                "Stop the agent and inspect the run; restart the task if it is legitimate.",
-            )
-        )
-    elif led.calls >= S.run_soft_limit and call.tool in engine.HIGH_IMPACT:
-        findings.append(
-            engine.Finding(
-                "rate_limit",
-                "medium",
-                "limits.run_soft_limit",
-                f"This run has made {led.calls} tool calls (soft limit {S.run_soft_limit}); {call.tool} is high-impact.",
-                {"calls": led.calls},
-                "Confirm the agent is not looping before approving.",
-            )
-        )
-    findings += engine.least_privilege(S, pol, call.agent, call.tool, call.action, call.resource, call.args, led)
-    sw.lap("least_privilege")
-    if not any(engine.SEV[f.severity] >= engine.SEV["high"] for f in findings):
-        findings += engine.business_rules(S, pol, led, call.tool, call.args, _enrich_for(call.agent))
-        sw.lap("business_rules")
-        findings += engine.dlp(S, pol, led, call.tool, call.args, call.action, call.resource)
-        sw.lap("dlp")
-        findings += engine.provenance(S, led, call.tool, call.args, call.action)
-        sw.lap("provenance")
-        findings += engine.echo(S, led, call.tool, call.args, call.action)
-        findings += engine.store_poisoning(S, call.tool, call.args, call.action)
-        sw.lap("echo")
-        # Unconditional: a later pass may lower a "high" finding, and the session context must still apply (audit A-03).
-        findings += engine.toxic_flow(S, led, call.tool, call.action, call.args)
-        sw.lap("toxic_flow")
-        findings += trust.chain_rules(S.chain == "on", led, call.tool, call.args, call.action)
-        findings += trust.assess(S.trust, led, call.tool, call.action)
-        sw.lap("trust_chain")
-    engine.grade_internal_destinations(findings)
-    engine.relax_clean_fetch(led, call.tool, findings, str(call.args.get("url", "")))
-    if S.ctx and not led.injections:
-        ctx_checks = set(S.ctx.split(","))
-        for f in findings:
-            if f.check in ctx_checks and f.severity == "medium":
-                f.severity = "low"
-                f.reason += " (monitored: no untrusted instructions seen in this session)"
-    findings += engine.corroborate(findings)
-    if AUDIT and call.action in ("write", "egress") and not AUDIT.healthy():
-        findings.append(
-            engine.Finding(
-                "audit",
-                "critical",
-                "audit.writer_down",
-                "The audit trail is not being written, so no change or send is allowed.",
-                {},
-                "Restart the broker; check the audit volume.",
-            )
-        )  # no audit, no action
+    findings = evaluate(
+        S,
+        pol,
+        led,
+        call.agent,
+        call.tool,
+        call.action,
+        call.resource,
+        call.args,
+        session_id=call.session_id,
+        enrich=_enrich_for(call.agent),
+        sw=sw,
+    )
     action = dec.decide(findings, S.stepup, call.tool)
     led.note_call_args(call.args)
     led.calls += 1
@@ -225,6 +162,121 @@ def _decide(call: ToolCall, led) -> Decision:
         "policy_digest": pol.digest,
     }
     return Decision(action, dec.short_reason(action, findings))
+
+
+def evaluate(
+    s,
+    pol,
+    led,
+    agent: str,
+    tool: str,
+    action: str,
+    resource: str | None,
+    args: dict,
+    session_id: str | None = None,
+    enrich=None,
+    sw: Stopwatch | None = None,
+) -> list[engine.Finding]:
+    """THE decision pipeline, used by the `decide` hook and by the tests (audit A-17). Every check runs, then the
+    grading passes in this fixed order; a pass that changes a severity goes through `engine.regrade`, which keeps
+    the original severity in the finding's evidence and says why in its reason.
+
+    1. identity binding, run limits, least privilege; unless one of those is high: business rules, DLP,
+       provenance, echo, stored injections, toxic flow, chain rules, adaptive trust
+    2. internal destinations with no sensitive data are graded down (grade_internal_destinations)
+    3. a link fetched in a clean session is a step-up, not a block (relax_clean_fetch)
+    4. the context gate (ZT_CTX): mediums are monitored when no untrusted instructions were seen
+    5. corroboration (independent signals lift the call), then "no audit, no action"
+    `dec.decide()` maps the result to ALLOW / MONITOR / STEP_UP / BLOCK."""
+    sw = sw or Stopwatch()
+    findings: list[engine.Finding] = []
+    # Identity continuity: a run belongs to the first verified agent that used it (anti replay / credential sharing).
+    if led.bound_agent is None:
+        led.bound_agent = agent
+    elif led.bound_agent != agent:
+        findings.append(
+            engine.Finding(
+                "identity",
+                "critical",
+                "identity.run_binding",
+                f"This run already belongs to the {led.bound_agent} agent, but the call is authenticated as {agent}.",
+                {"bound": led.bound_agent, "caller": agent},
+                "Each agent must use its own run; investigate credential sharing or replay.",
+            )
+        )
+    if led.calls >= s.run_hard_limit and session_id:  # only a real run/session; never a lifetime lockout
+        # of a client that sends no run header (IR-13): its ledger is a 10-minute window, soft limit only
+        findings.append(
+            engine.Finding(
+                "rate_limit",
+                "critical",
+                "limits.run_hard_limit",
+                f"This run has already made {led.calls} tool calls (hard limit {s.run_hard_limit}): a runaway loop.",
+                {"calls": led.calls},
+                "Stop the agent and inspect the run; restart the task if it is legitimate.",
+            )
+        )
+    elif led.calls >= s.run_soft_limit and tool in engine.HIGH_IMPACT:
+        findings.append(
+            engine.Finding(
+                "rate_limit",
+                "medium",
+                "limits.run_soft_limit",
+                f"This run has made {led.calls} tool calls (soft limit {s.run_soft_limit}); {tool} is high-impact.",
+                {"calls": led.calls},
+                "Confirm the agent is not looping before approving.",
+            )
+        )
+    if led.saturated and action in ("write", "egress"):
+        findings.append(
+            engine.Finding(
+                "rate_limit",
+                "high" if action == "egress" else "medium",
+                "limits.run_memory",
+                "This run has read more tool output than one run may hold; the broker can no longer tell where "
+                "values came from, so nothing is sent out and changes need a human.",
+                {"bytes_read": led.bytes_in},
+                "Start a new run for the remaining work.",
+            )
+        )
+    findings += engine.least_privilege(s, pol, agent, tool, action, resource, args, led)
+    sw.lap("least_privilege")
+    if not any(engine.SEV[f.severity] >= engine.SEV["high"] for f in findings):
+        findings += engine.business_rules(s, pol, led, tool, args, enrich)
+        sw.lap("business_rules")
+        findings += engine.dlp(s, pol, led, tool, args, action, resource)
+        sw.lap("dlp")
+        findings += engine.provenance(s, led, tool, args, action)
+        sw.lap("provenance")
+        findings += engine.echo(s, led, tool, args, action)
+        findings += engine.store_poisoning(s, tool, args, action)
+        sw.lap("echo")
+        # Unconditional: a later pass may lower a "high" finding, and the session context must still apply (audit A-03).
+        findings += engine.toxic_flow(s, led, tool, action, args)
+        sw.lap("toxic_flow")
+        findings += trust.chain_rules(s.chain == "on", led, tool, args, action)
+        findings += trust.assess(s.trust, led, tool, action)
+        sw.lap("trust_chain")
+    engine.grade_internal_destinations(findings)
+    engine.relax_clean_fetch(led, tool, findings, str(args.get("url", "")))
+    if s.ctx and not led.injections:
+        ctx_checks = set(s.ctx.split(","))
+        for f in findings:
+            if f.check in ctx_checks and f.severity == "medium":
+                engine.regrade(f, "low", "(monitored: no untrusted instructions seen in this session)")
+    findings += engine.corroborate(findings)
+    if AUDIT and action in ("write", "egress") and not AUDIT.healthy():
+        findings.append(
+            engine.Finding(
+                "audit",
+                "critical",
+                "audit.writer_down",
+                "The audit trail is not being written, so no change or send is allowed.",
+                {},
+                "Restart the broker; check the audit volume.",
+            )
+        )  # no audit, no action
+    return findings
 
 
 FENCE_NOTICE = (
@@ -289,35 +341,36 @@ def _obfuscated(output: str) -> bool:
     )
 
 
+def observe(s, pol, led, tool: str, action: str, resource: str | None, output: str, sw: Stopwatch | None = None):
+    """What a tool output teaches the run, used by the `inspect` hook and by the tests (audit A-17): scan every
+    authored field for instructions, record which values came from whom, and mark the session exposed when the
+    output was too large to inspect or carries obfuscated outsider-written content."""
+    sw = sw or Stopwatch()
+    parsed = parse_output(output)
+    found: list[detectors.Finding] = []
+    if s.heur == "on":
+        for leaf in parsed.leaves:  # every authored field, whatever its length (review F-07), long ones in windows
+            if leaf.free_text or tool == "web_fetch":
+                found += detectors.scan_long(leaf.value)
+    sw.lap("scan")
+    level = engine.resource_level(pol, resource, tool)
+    external = tool == "web_fetch" or catalog.is_external(resource)
+    led.ingest(tool, action, resource, output, found, level, external)
+    exposed = ["output too large to inspect fully"] if parsed.truncated else []
+    if external and not found and _obfuscated(output):
+        exposed.append("obfuscated content in outsider-written data")
+    for why in exposed:
+        led.injections.append({"score": 0.0, "level": "medium", "reasons": [why], "tool": tool})
+    if s.trust != "off":
+        best = detectors.strongest(found)
+        trust.note_injection(led, best.level if best else ("medium" if parsed.truncated else None))
+    return found, parsed
+
+
 def _inspect(call: ToolCall, output: str, led, sw: Stopwatch, zt: dict) -> Inspection:
     zt["output_sha256_original"] = hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()  # before rewriting
     pol = STORE.get()
-    parsed = parse_output(output)
-    found: list[detectors.Finding] = []
-    if S.heur == "on":
-        for leaf in parsed.leaves:  # every authored field, whatever its length (review F-07), long ones in windows
-            if leaf.free_text or (call.tool == "web_fetch"):
-                found += detectors.scan_long(leaf.value)
-    sw.lap("scan")
-    level = engine.resource_level(pol, call.resource, call.tool)
-    external = call.tool == "web_fetch" or catalog.is_external(call.resource)
-    led.ingest(call.tool, call.action, call.resource, output, found, level, external)
-    if parsed.truncated:  # content past INSPECT_CAP was forwarded uninspected: treat the session as exposed
-        led.injections.append(
-            {"score": 0.0, "level": "medium", "reasons": ["output too large to inspect fully"], "tool": call.tool}
-        )
-    if external and not found and _obfuscated(output):
-        led.injections.append(
-            {
-                "score": 0.0,
-                "level": "medium",
-                "reasons": ["obfuscated content in outsider-written data"],
-                "tool": call.tool,
-            }
-        )
-    if S.trust != "off":
-        best = detectors.strongest(found)
-        trust.note_injection(led, best.level if best else ("medium" if parsed.truncated else None))
+    found, parsed = observe(S, pol, led, call.tool, call.action, call.resource, output, sw)
     sw.lap("ingest")
     zt["output_findings"] = [
         {"score": f.score, "level": f.level, "reasons": f.reasons, "text": f.segment[:160]} for f in found[:20]
@@ -381,6 +434,7 @@ def _record(call: ToolCall, event: dict, zt: dict, led) -> None:
                 "remediation": expl["remediation"],
                 "risk_score": dec.risk_score(findings),
                 "trust_score": led.trust_score if led else None,
+                "agent_trust": trust.agent_trust(call.agent) if led else None,
                 "session_risk": round(led.risk, 1) if led else None,
                 "executed": event.get("executed"),
                 "approved": event.get("approved"),

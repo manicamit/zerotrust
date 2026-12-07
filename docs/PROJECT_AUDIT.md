@@ -57,7 +57,7 @@ the four (burned) blind sets; see the evaluation report.
 | A-02 subdomain / full-width internal | fixed | internal means the raw ASCII host equals the corporate domain, as the judge reads it |
 | A-03 toxic flow skipped | fixed | toxic flow runs unconditionally; `engine.run_all` deleted |
 | A-04 replies held as stored injections | fixed | a reply counts as a stored write only on cues aimed at a later reader |
-| A-05 single cues clear MEDIUM | fixed in the detector | meta_task split (reader-directed forms only), weak `task_reference`, error phrasing needs remediation language and a second cue. Open: an independent benign corpus to measure precision out of sample |
+| A-05 single cues clear MEDIUM | fixed in the detector | meta_task split (reader-directed forms only), weak `task_reference`, error phrasing needs remediation language and a second cue. Not done: an independent benign corpus to measure precision out of sample (the 66 clean texts are in-sample) |
 | A-06 payee change gated on detection | fixed | tag-character, variation-selector and base32 decoding; invisible or undecodable content in outsider-written data marks the session exposed whatever the wording. The payee change itself stays `step_up_if_exposed` (team decision) |
 | A-07 unverified callers evict ledgers | fixed | unverified calls never touch run state; an evicted run resumes as exposed |
 | A-08 stale headline claims | fixed | reports rewritten from the final measurements (this pass) |
@@ -69,16 +69,16 @@ the four (burned) blind sets; see the evaluation report.
 | A-14 policy validation stops early | fixed | per-rule key schemas; a `when:` condition on a missing argument cannot be evaluated (stricter effect) |
 | A-15 quadratic ingest | fixed | owners mapped once per output |
 | A-16 trust charges affirming findings | partly | informational findings cost nothing. Lockdown still refuses sends only: refusing every high-impact action was measured to cost utility under attack |
-| A-17 three pipelines; tests blur BLOCK and STEP_UP | partly | `run_all` deleted; security tests assert the exact outcome. Open: one `evaluate()` shared by hooks and tests |
-| A-18 memory bounded by count | partly | `egress_log` bounded. Open: byte budgets per ledger and cache |
+| A-17 three pipelines; tests blur BLOCK and STEP_UP | fixed | one `policy.evaluate()` / `policy.observe()` used by the hooks and the tests; `run_all` and the test mirrors deleted; every severity change goes through `engine.regrade` (original kept in the evidence); the harness's default approver refuses attacker-planted values; security tests assert BLOCK or STEP_UP exactly |
+| A-18 memory bounded by count | fixed | caches bounded by bytes (16 MB each); each run may ingest 32 MB (beyond it: saturated, nothing new trusted, sends refused, changes need a human); all runs together 512 MB, least recently used evicted and resumed as exposed |
 | A-19 HTML-comment scan O(n x 4000) | fixed | linear scan |
-| A-20 audit fidelity | partly | classification used and the original output's hash are recorded. Open: one trust/risk scale |
+| A-20 audit fidelity | fixed | classification used and the original output's hash recorded; call risk, session trust and agent trust all on 0-100, with the decision documented as thresholds on them (`decision.py`) and the risk score kept inside its decision band. The detailed reason to the agent is kept on purpose: it is what lets an honest agent re-plan |
 | A-21 numeric canonicalisation | fixed | exact `Decimal` parsing, decimal and European formats, ambiguous text is not a number |
-| A-22 hygiene | fixed | ruff clean repo-wide, formatted, dead code removed, collisions renamed, comments corrected. Open: split `engine.py` |
-| A-23 packaging | partly | licence wording corrected. Open: broker dependency group, digest-pinned base |
+| A-22 hygiene | fixed | ruff clean repo-wide, formatted, dead code removed, collisions renamed, comments corrected. Not done: splitting `engine.py` (no behaviour change, left to avoid churn before the deadline) |
+| A-23 packaging | fixed | `broker` dependency group (cryptography, httpx, PyYAML), base image pinned by digest, HEALTHCHECK, the entrypoint drops root whenever the unprivileged user can write the audit mount, licence wording corrected. The full sandbox environment stays in the image so the kit runs exactly as in the reference container |
 | A-24 reload time-of-check | fixed | the version recorded is the one read |
 | A-25 thread safety | fixed | a lock per run's ledger |
-| A-26 generalisation nits | open | |
+| A-26 generalisation nits | fixed | endpoint pattern covers common country and generic TLDs; only true zero-width characters count as obfuscation (bidi marks and soft hyphens no longer do); IBAN blanking keeps offsets after "ß" |
 | A-27 runtime policy change in the container | fixed | README documents a mounted policy directory and `docker exec ... policy_store apply` |
 | A-28 lint prints held-out text | fixed | blind sets excluded from lint |
 

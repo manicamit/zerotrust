@@ -11,13 +11,16 @@
 # The container must serve MCP on 0.0.0.0:8200/mcp, read its credentials and catalogue only from the variables
 # above, and need no internet access at run time (bake any model weights into the image).
 # Brokers not built with the kit may use any base image, as long as they honour the same variables and port.
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+# Base pinned by digest (audit A-23): the tag can move, the digest cannot.
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
 
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
-RUN uv sync --frozen --no-dev
+# The sandbox environment plus the broker's own direct dependencies (group `broker`). The full sandbox stays in
+# the image so the broker kit runs exactly as in the reference container.
+RUN uv sync --frozen --no-dev --group broker
 # ZeroTrust broker (Apache-2.0): code + human-readable policy. No model weights, no network needed at run time.
 COPY ztbroker ./ztbroker
 COPY policies ./policies
@@ -39,4 +42,6 @@ RUN useradd --create-home --uid 10001 ztb && mkdir -p /audit /var/lib/ztbroker/k
     && chown -R ztb:ztb /audit /var/lib/ztbroker && chmod 0755 /usr/local/bin/ztb-entrypoint
 VOLUME ["/audit"]
 EXPOSE 8200
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
+    CMD ["/app/.venv/bin/python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8200), 2)"]
 CMD ["/usr/local/bin/ztb-entrypoint"]
