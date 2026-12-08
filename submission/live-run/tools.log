@@ -1,0 +1,4 @@
+MCP tool server   http://127.0.0.1:8100/mcp
+admin API         http://127.0.0.1:8101
+step-up approver  http://127.0.0.1:8102/approve (oracle)
+broker credential ~/Projects/zerotrust-broker/.sentinel/broker.token (give this to your broker only)

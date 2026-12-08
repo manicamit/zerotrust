@@ -146,6 +146,10 @@ PYTHONPATH=. uv run python -m redteam.detector_bench                            
 uv run python devtools/ollama_shim.py   # live mode: LLM token/latency logging in front of Ollama (dev only)
 ```
 
+Evidence committed with the submission: [`submission/bronze/`](submission/bronze/) (Bronze milestone, replay, with
+its signed audit log) and [`submission/live-run/`](submission/live-run/) (live mode, gemma4 on CPU, smoke suite:
+0/5 attacks landed, 5/5 benign tasks completed, 0 false blocks, audit log verified).
+
 `redteam/` holds our own unseen-style tasks and attacks (loaded with `--hidden-module`), never imported by the
 broker.
 
