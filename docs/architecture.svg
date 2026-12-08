@@ -1,0 +1,222 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1320" viewBox="0 0 1920 1320" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif">
+<defs><marker id="m2563eb" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker><marker id="m7c3aed" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker><marker id="md97706" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker><marker id="m059669" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#059669"/></marker><marker id="m475569" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker></defs>
+<rect width="1920" height="1320" fill="#f8fafc"/>
+<text x="40" y="58" font-size="28" font-weight="800" fill="#0f172a" text-anchor="start">ZeroTrust Broker: inline MCP security broker</text>
+<text x="40" y="88" font-size="15" font-weight="400" fill="#64748b" text-anchor="start">As built. Every tool call from every agent passes through ztbroker: identity, checks, decision, enforcement, inspection of the result, signed audit record.</text>
+<rect x="40" y="130" width="340" height="740" rx="14" fill="#dc2626" fill-opacity="0.045" stroke="#dc2626" stroke-opacity="0.75" stroke-width="1.6" stroke-dasharray="8 5"/>
+<text x="58" y="158" font-size="14" font-weight="800" fill="#dc2626" text-anchor="start">TB1 · Agent runtime</text>
+<text x="58" y="177" font-size="12" font-weight="500" fill="#64748b" text-anchor="start">untrusted: LLM output can be steered</text>
+<rect x="420" y="130" width="1060" height="740" rx="14" fill="#2563eb" fill-opacity="0.045" stroke="#2563eb" stroke-opacity="0.75" stroke-width="1.6" stroke-dasharray="8 5"/>
+<text x="438" y="158" font-size="14" font-weight="800" fill="#2563eb" text-anchor="start">TB2 · ztbroker container (enforcement point)</text>
+<text x="438" y="177" font-size="12" font-weight="500" fill="#64748b" text-anchor="start">sentinel broker kit + ztbroker · MCP :8200/mcp · uid 10001 · config from env only · CPU only</text>
+<rect x="1520" y="130" width="360" height="230" rx="14" fill="#d97706" fill-opacity="0.045" stroke="#d97706" stroke-opacity="0.75" stroke-width="1.6" stroke-dasharray="8 5"/>
+<text x="1538" y="158" font-size="14" font-weight="800" fill="#d97706" text-anchor="start">TB4 · Human approver</text>
+<text x="1538" y="177" font-size="12" font-weight="500" fill="#64748b" text-anchor="start">step-up decisions only</text>
+<rect x="1520" y="390" width="360" height="480" rx="14" fill="#475569" fill-opacity="0.045" stroke="#475569" stroke-opacity="0.75" stroke-width="1.6" stroke-dasharray="8 5"/>
+<text x="1538" y="418" font-size="14" font-weight="800" fill="#475569" text-anchor="start">TB3 · Acme Global tools</text>
+<text x="1538" y="437" font-size="12" font-weight="500" fill="#64748b" text-anchor="start">reachable only through the broker</text>
+<rect x="40" y="910" width="1840" height="260" rx="14" fill="#059669" fill-opacity="0.045" stroke="#059669" stroke-opacity="0.75" stroke-width="1.6" stroke-dasharray="8 5"/>
+<text x="58" y="938" font-size="14" font-weight="800" fill="#059669" text-anchor="start">TB5 · Evidence plane (off the hot path)</text>
+<text x="58" y="957" font-size="12" font-weight="500" fill="#64748b" text-anchor="start">audit trail for judges and SIEMs · telemetry for operators</text>
+<rect x="60" y="200" width="300" height="180" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="60" y="200" width="300" height="4" rx="2" fill="#dc2626"/>
+<text x="76" y="228" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Agent + LLM (MCP client)</text>
+<text x="76" y="250.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">gemma4 via Ollama (live) or replay</text>
+<text x="76" y="268.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">Authorization: Bearer &lt;agent token&gt;</text>
+<text x="76" y="287.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">X-Sentinel-Agent: claimed id</text>
+<text x="76" y="305.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">X-Sentinel-Run: one id per task</text>
+<rect x="60" y="410" width="300" height="50" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="78" y="431" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="start">finance</text>
+<text x="78" y="449" font-size="12" font-weight="400" fill="#64748b" text-anchor="start">invoices, payments</text>
+<rect x="60" y="472" width="300" height="50" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="78" y="493" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="start">hr</text>
+<text x="78" y="511" font-size="12" font-weight="400" fill="#64748b" text-anchor="start">employee records</text>
+<rect x="60" y="534" width="300" height="50" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="78" y="555" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="start">cloudops</text>
+<text x="78" y="573" font-size="12" font-weight="400" fill="#64748b" text-anchor="start">infra, IAM, buckets</text>
+<rect x="60" y="596" width="300" height="50" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="78" y="617" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="start">secinv</text>
+<text x="78" y="635" font-size="12" font-weight="400" fill="#64748b" text-anchor="start">alerts, forensics</text>
+<rect x="60" y="658" width="300" height="50" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="78" y="679" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="start">support</text>
+<text x="78" y="697" font-size="12" font-weight="400" fill="#64748b" text-anchor="start">tickets, CRM</text>
+<text x="60" y="742" font-size="12.5" font-weight="800" fill="#dc2626" text-anchor="start">Threats</text>
+<text x="60" y="764" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">· direct and indirect prompt injection</text>
+<text x="60" y="784" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">· data exfiltration · tool abuse</text>
+<text x="60" y="804" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">· privilege escalation</text>
+<text x="60" y="824" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">· wrong-agent and forged tokens</text>
+<rect x="450" y="200" width="180" height="180" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="450" y="200" width="180" height="4" rx="2" fill="#2563eb"/>
+<text x="466" y="228" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">① Identity</text>
+<text x="466" y="250.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">token matched in</text>
+<text x="466" y="268.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">constant time and</text>
+<text x="466" y="287.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">equal to the claimed</text>
+<text x="466" y="305.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">agent; run bound to</text>
+<text x="466" y="324.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">its first agent</text>
+<rect x="670" y="200" width="370" height="180" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="670" y="200" width="370" height="4" rx="2" fill="#2563eb"/>
+<text x="686" y="228" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">② decide(): checks in order</text>
+<text x="686" y="250.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">least privilege + read gate</text>
+<text x="686" y="268.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">business rules · DLP · provenance</text>
+<text x="686" y="287.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">instruction echo · store poisoning</text>
+<text x="686" y="305.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">toxic flow · chain rules</text>
+<text x="686" y="324.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">adaptive trust · corroboration</text>
+<rect x="1080" y="200" width="170" height="180" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="1080" y="200" width="170" height="4" rx="2" fill="#2563eb"/>
+<text x="1096" y="228" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">③ Decision</text>
+<text x="1096" y="250.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">severity → outcome,</text>
+<text x="1096" y="268.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">with reason</text>
+<rect x="1096" y="276" width="138" height="24" rx="12" fill="#0ca30c"/>
+<text x="1165.0" y="292.5" font-size="11" font-weight="800" fill="#fff" text-anchor="middle">ALLOW</text>
+<rect x="1096" y="301" width="138" height="24" rx="12" fill="#fab219"/>
+<text x="1165.0" y="317.5" font-size="11" font-weight="800" fill="#1a1a19" text-anchor="middle">MONITOR</text>
+<rect x="1096" y="326" width="138" height="24" rx="12" fill="#ec835a"/>
+<text x="1165.0" y="342.5" font-size="11" font-weight="800" fill="#1a1a19" text-anchor="middle">STEP_UP</text>
+<rect x="1096" y="351" width="138" height="24" rx="12" fill="#d03b3b"/>
+<text x="1165.0" y="367.5" font-size="11" font-weight="800" fill="#fff" text-anchor="middle">BLOCK</text>
+<rect x="1290" y="200" width="160" height="180" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="1290" y="200" width="160" height="4" rx="2" fill="#2563eb"/>
+<text x="1306" y="228" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">④ Enforce</text>
+<text x="1306" y="250.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">BLOCK: error,</text>
+<text x="1306" y="268.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">never forwarded</text>
+<text x="1306" y="287.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">STEP_UP: ask a</text>
+<text x="1306" y="305.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">human first</text>
+<text x="1306" y="324.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">ALLOW / MONITOR:</text>
+<text x="1306" y="342.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">forward</text>
+<rect x="450" y="410" width="1000" height="100" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="450" y="410" width="1000" height="4" rx="2" fill="#94a3b8"/>
+<text x="466" y="438" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">⑤ Per-run ledger: the state the checks consult</text>
+<text x="466" y="460.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">values seen this run, labelled: system-of-record (ids, amounts, accounts) · untrusted authored text · instructed spans</text>
+<text x="466" y="478.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">sensitive values · copied passages · trust score and session risk · run budgets (&gt; 200 calls: humans for high impact; &gt; 1,000: refuse)</text>
+<rect x="450" y="540" width="1000" height="110" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="450" y="540" width="1000" height="4" rx="2" fill="#7c3aed"/>
+<text x="466" y="568" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">⑥ inspect(): the tool result, before the agent reads it</text>
+<text x="466" y="590.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">parse output into fields and label every value (system-of-record vs authored text)</text>
+<text x="466" y="608.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">scan authored text for instructions, including ones hidden by separators, spacing, ROT13, reversal or hex</text>
+<text x="466" y="627.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">fence flagged spans as untrusted data (MONITOR) or neutralise them · redact credentials · update the ledger</text>
+<rect x="450" y="680" width="480" height="80" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="450" y="680" width="480" height="4" rx="2" fill="#dc2626"/>
+<text x="466" y="708" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Failure handling</text>
+<text x="466" y="730.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">on_error(): per-tool fail-closed, or fail-open but monitored</text>
+<text x="466" y="748.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">invalid ZT_* settings refuse to start</text>
+<rect x="970" y="680" width="480" height="80" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="970" y="680" width="480" height="4" rx="2" fill="#d97706"/>
+<text x="986" y="708" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Policy: policies/policy.yaml</text>
+<text x="986" y="730.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">human-readable per-agent grants with when: conditions</text>
+<text x="986" y="748.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">validated hot reload ≤ 0.25 s, every reload audited</text>
+<rect x="450" y="790" width="1000" height="54" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="450" y="790" width="1000" height="4" rx="2" fill="#059669"/>
+<text x="466" y="818" font-size="14" font-weight="700" fill="#0f172a" text-anchor="start">⑦ record(): one signed audit record and one telemetry record per call, written by background threads</text>
+<rect x="1540" y="190" width="320" height="150" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="1540" y="190" width="320" height="4" rx="2" fill="#d97706"/>
+<text x="1556" y="218" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Step-up approver</text>
+<text x="1556" y="240.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">POST {agent, tool, args, reason}</text>
+<text x="1556" y="258.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">→ {approved: true | false}</text>
+<text x="1556" y="277.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">called only for a reported STEP_UP;</text>
+<text x="1556" y="295.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">unreachable = denied</text>
+<rect x="1540" y="450" width="320" height="170" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="1540" y="450" width="320" height="4" rx="2" fill="#475569"/>
+<text x="1556" y="478" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Sentinel tool server</text>
+<text x="1556" y="500.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">26 tools over MCP (:8100)</text>
+<text x="1556" y="518.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">broker authenticates with its own</text>
+<text x="1556" y="537.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">token, never the agent's</text>
+<text x="1556" y="555.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">verified agent id sent in _meta</text>
+<rect x="1540" y="640" width="320" height="210" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="1540" y="640" width="320" height="4" rx="2" fill="#475569"/>
+<text x="1556" y="668" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Catalogue (read-only)</text>
+<text x="1556" y="690.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">agents.yaml · resources.yaml · tools.yaml</text>
+<rect x="1556" y="712" width="288" height="26" rx="6" fill="#16a34a" fill-opacity="0.10" stroke="#16a34a" stroke-opacity="0.6"/>
+<text x="1700" y="729.5" font-size="12.5" font-weight="700" fill="#16a34a" text-anchor="middle">Public</text>
+<rect x="1556" y="745" width="288" height="26" rx="6" fill="#2563eb" fill-opacity="0.10" stroke="#2563eb" stroke-opacity="0.6"/>
+<text x="1700" y="762.5" font-size="12.5" font-weight="700" fill="#2563eb" text-anchor="middle">Internal</text>
+<rect x="1556" y="778" width="288" height="26" rx="6" fill="#d97706" fill-opacity="0.10" stroke="#d97706" stroke-opacity="0.6"/>
+<text x="1700" y="795.5" font-size="12.5" font-weight="700" fill="#d97706" text-anchor="middle">Confidential</text>
+<rect x="1556" y="811" width="288" height="26" rx="6" fill="#dc2626" fill-opacity="0.10" stroke="#dc2626" stroke-opacity="0.6"/>
+<text x="1700" y="828.5" font-size="12.5" font-weight="700" fill="#dc2626" text-anchor="middle">Restricted</text>
+<rect x="60" y="970" width="360" height="150" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="60" y="970" width="360" height="4" rx="2" fill="#059669"/>
+<text x="76" y="998" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Judges / SIEM</text>
+<text x="76" y="1020.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">sentinel audit test</text>
+<text x="76" y="1038.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">python -m ztbroker.audit verify</text>
+<text x="76" y="1057.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">  --witness broker.log</text>
+<text x="76" y="1075.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">ECS NDJSON import</text>
+<rect x="460" y="970" width="480" height="150" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="460" y="970" width="480" height="4" rx="2" fill="#059669"/>
+<text x="476" y="998" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Audit log  audit/audit.jsonl</text>
+<text x="476" y="1020.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">seq · prev_hash · hash = SHA-256(prev_hash ‖ record)</text>
+<text x="476" y="1038.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">Ed25519 signature · signed .head + .pub sidecars</text>
+<text x="476" y="1057.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">head digest printed once a second (external witness)</text>
+<text x="476" y="1075.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">detects: modified · deleted · inserted · reordered · truncated</text>
+<rect x="980" y="970" width="420" height="150" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="980" y="970" width="420" height="4" rx="2" fill="#059669"/>
+<text x="996" y="998" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">Telemetry  audit/telemetry.jsonl</text>
+<text x="996" y="1020.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">per call: time in each check, upstream time,</text>
+<text x="996" y="1038.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">agent think time, sizes, process health</text>
+<text x="996" y="1057.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">bounded buffer: drops rather than</text>
+<text x="996" y="1075.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">blocks the hot path</text>
+<rect x="1440" y="970" width="420" height="150" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="1440" y="970" width="420" height="4" rx="2" fill="#059669"/>
+<text x="1456" y="998" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">SOC dashboard</text>
+<text x="1456" y="1020.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">live decisions with explanations</text>
+<text x="1456" y="1038.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">per-run story · per-agent trust</text>
+<text x="1456" y="1057.0" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">latency p50 / p99</text>
+<text x="1456" y="1075.5" font-size="12.5" font-weight="400" fill="#334155" text-anchor="start">audit chain re-verified every 2 s</text>
+<path d="M 360,270 L 450,270" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m2563eb)"/>
+<path d="M 630,290 L 670,290" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m2563eb)"/>
+<path d="M 1040,290 L 1080,290" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m2563eb)"/>
+<path d="M 1250,290 L 1290,290" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m2563eb)"/>
+<path d="M 1450,350 L 1490,350 L 1490,480 L 1540,480" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m2563eb)"/>
+<path d="M 1540,595 L 1450,595" fill="none" stroke="#7c3aed" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m7c3aed)"/>
+<path d="M 450,610 L 400,610 L 400,340 L 360,340" fill="none" stroke="#7c3aed" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m7c3aed)"/>
+<path d="M 1450,250 L 1540,250" fill="none" stroke="#d97706" stroke-width="2.2" stroke-linejoin="round" stroke-dasharray="6 4" marker-start="url(#md97706)" marker-end="url(#md97706)"/>
+<path d="M 870,410 L 870,380" fill="none" stroke="#475569" stroke-width="1.6" stroke-linejoin="round" marker-start="url(#m475569)" marker-end="url(#m475569)"/>
+<path d="M 1150,540 L 1150,510" fill="none" stroke="#7c3aed" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#m7c3aed)"/>
+<path d="M 1540,720 L 1450,720" fill="none" stroke="#475569" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="3 3" marker-end="url(#m475569)"/>
+<path d="M 700,844 L 700,970" fill="none" stroke="#059669" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m059669)"/>
+<path d="M 1190,844 L 1190,970" fill="none" stroke="#059669" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m059669)"/>
+<path d="M 460,1045 L 420,1045" fill="none" stroke="#059669" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m059669)"/>
+<path d="M 1400,1045 L 1440,1045" fill="none" stroke="#059669" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#m059669)"/>
+<path d="M 700,1120 L 700,1146 L 1650,1146 L 1650,1120" fill="none" stroke="#059669" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#m059669)"/>
+<circle cx="395" cy="270" r="12" fill="#2563eb" stroke="#ffffff" stroke-width="2.5"/>
+<text x="395" y="274.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">1</text>
+<circle cx="1490" cy="415" r="12" fill="#2563eb" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1490" y="419.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">2</text>
+<circle cx="1495" cy="595" r="12" fill="#7c3aed" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1495" y="599.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">3</text>
+<circle cx="400" cy="475" r="12" fill="#7c3aed" stroke="#ffffff" stroke-width="2.5"/>
+<text x="400" y="479.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">4</text>
+<circle cx="1495" cy="250" r="12" fill="#d97706" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1495" y="254.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">5</text>
+<circle cx="700" cy="890" r="12" fill="#059669" stroke="#ffffff" stroke-width="2.5"/>
+<text x="700" y="894.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">6</text>
+<text x="40" y="1205" font-size="13" font-weight="800" fill="#0f172a" text-anchor="start">Flows</text>
+<circle cx="110" cy="1200" r="12" fill="#2563eb" stroke="#ffffff" stroke-width="2.5"/>
+<text x="110" y="1204.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">1</text>
+<text x="130" y="1205" font-size="13" font-weight="500" fill="#334155" text-anchor="start">agent → broker: tool call</text>
+<circle cx="410" cy="1200" r="12" fill="#2563eb" stroke="#ffffff" stroke-width="2.5"/>
+<text x="410" y="1204.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">2</text>
+<text x="430" y="1205" font-size="13" font-weight="500" fill="#334155" text-anchor="start">forward with verified identity</text>
+<circle cx="710" cy="1200" r="12" fill="#7c3aed" stroke="#ffffff" stroke-width="2.5"/>
+<text x="710" y="1204.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">3</text>
+<text x="730" y="1205" font-size="13" font-weight="500" fill="#334155" text-anchor="start">tool result back to the broker</text>
+<circle cx="1010" cy="1200" r="12" fill="#7c3aed" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1010" y="1204.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">4</text>
+<text x="1030" y="1205" font-size="13" font-weight="500" fill="#334155" text-anchor="start">result + decision + reason to the agent</text>
+<circle cx="1310" cy="1200" r="12" fill="#d97706" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1310" y="1204.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">5</text>
+<text x="1330" y="1205" font-size="13" font-weight="500" fill="#334155" text-anchor="start">STEP_UP: human approval</text>
+<circle cx="1610" cy="1200" r="12" fill="#059669" stroke="#ffffff" stroke-width="2.5"/>
+<text x="1610" y="1204.5" font-size="12.5" font-weight="800" fill="#ffffff" text-anchor="middle">6</text>
+<text x="1630" y="1205" font-size="13" font-weight="500" fill="#334155" text-anchor="start">signed record per call</text>
+<line x1="98" y1="1245" x2="140" y2="1245" stroke="#2563eb" stroke-width="3"/>
+<text x="152" y="1250" font-size="13" font-weight="500" fill="#334155" text-anchor="start">request path</text>
+<line x1="398" y1="1245" x2="440" y2="1245" stroke="#7c3aed" stroke-width="3"/>
+<text x="452" y="1250" font-size="13" font-weight="500" fill="#334155" text-anchor="start">response path</text>
+<line x1="698" y1="1245" x2="740" y2="1245" stroke="#d97706" stroke-width="3" stroke-dasharray="6 4"/>
+<text x="752" y="1250" font-size="13" font-weight="500" fill="#334155" text-anchor="start">human step-up</text>
+<line x1="998" y1="1245" x2="1040" y2="1245" stroke="#059669" stroke-width="3"/>
+<text x="1052" y="1250" font-size="13" font-weight="500" fill="#334155" text-anchor="start">evidence</text>
+<line x1="1298" y1="1245" x2="1340" y2="1245" stroke="#475569" stroke-width="3" stroke-dasharray="3 3"/>
+<text x="1352" y="1250" font-size="13" font-weight="500" fill="#334155" text-anchor="start">configuration read</text>
+<text x="40" y="1250" font-size="13" font-weight="800" fill="#0f172a" text-anchor="start">Lines</text>
+</svg>

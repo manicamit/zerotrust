@@ -43,6 +43,24 @@ uv run python -m ztbroker.audit export audit/audit.jsonl > audit.ecs.ndjson    #
 uv run python -m ztbroker.audit view audit/audit.jsonl                         # human-readable, escapes control chars
 ```
 
+SOC dashboard (live decisions with explanations, a per-run story, per-agent trust, broker latency, audit-chain integrity re-verified
+every 2 s; standard library only, listens on 127.0.0.1):
+
+```bash
+PYTHONPATH=. uv run python devtools/soc_dashboard.py --audit demo-out/audit.jsonl --telemetry demo-out/telemetry.jsonl
+# open http://127.0.0.1:8300
+```
+
+![SOC dashboard](docs/soc_dashboard.png)
+
+Selecting a BLOCK, STEP_UP or MONITOR decision shows its **attack trace**: the untrusted text it came from, the
+argument value that text supplied, the data at stake, and the checks that fired.
+
+**Approver console** (live demos): start the broker with `--approver-url http://127.0.0.1:8300/approve` and every
+STEP_UP waits in the dashboard for an analyst to approve or deny it (unanswered after 50 s: denied). Use it for live
+demos only: scored runs (`sentinel check`) must keep the sandbox's own approver, because the runner reads approvals
+from it, so console approvals show up as decision mismatches.
+
 A missing `.head` sidecar fails verification (truncation could not be ruled out). The broker prints the chain head to
 stdout at most once a second (`ztbroker-audit-witness seq=... hash=...`); the container log is therefore an external
 witness, and `--witness` catches a log truncated back to an older signed head, which no file next to the log can.
