@@ -28,23 +28,23 @@ CHROMES = [
 ]
 
 CSS = """
-@page { size: A4; margin: 13mm 15mm 13mm 15mm; }
+@page { size: A4; margin: 11mm 14mm 11mm 14mm; }
 html { font-size: 11pt; }
-body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 11pt; line-height: 1.38; color: #1a1a1a; margin: 0; }
+body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 11pt; line-height: 1.3; color: #1a1a1a; margin: 0; }
 h1 { font-size: 19pt; margin: 0 0 3pt; color: #0f2a4f; letter-spacing: -0.2pt; }
-h2 { font-size: 13.5pt; margin: 11pt 0 4pt; padding-bottom: 2pt; color: #0f2a4f; border-bottom: 1.2pt solid #c9d6e8; break-after: avoid; }
+h2 { font-size: 13.5pt; margin: 9pt 0 3pt; padding-bottom: 2pt; color: #0f2a4f; border-bottom: 1.2pt solid #c9d6e8; break-after: avoid; }
 h3 { font-size: 11.5pt; margin: 9pt 0 3pt; color: #0f2a4f; break-after: avoid; }
-p { margin: 0 0 5pt; }
+p { margin: 0 0 4pt; }
 ul, ol { margin: 0 0 5pt; padding-left: 15pt; } li { margin: 0 0 2.5pt; }
 strong { color: #0b0b0b; }
 a { color: #1d4ed8; text-decoration: none; }
 code, pre { font-family: Menlo, "DejaVu Sans Mono", Consolas, monospace; font-size: 11pt; }
 code { color: #24324a; }
-pre { white-space: pre-wrap; margin: 3pt 0 6pt; padding: 5pt 7pt; background: #f3f5f8; border: 0.6pt solid #dde3ec; border-radius: 4pt; line-height: 1.3; }
+pre { break-inside: avoid; white-space: pre-wrap; margin: 3pt 0 6pt; padding: 5pt 7pt; background: #f3f5f8; border: 0.6pt solid #dde3ec; border-radius: 4pt; line-height: 1.3; }
 blockquote { margin: 6pt 0 8pt; padding: 6pt 10pt 3pt; background: #eef4fc; border-left: 3.5pt solid #2563eb; border-radius: 3pt; break-inside: avoid; }
 blockquote p { margin: 0 0 3pt; } blockquote ul { margin: 2pt 0 3pt; }
 table { border-collapse: collapse; width: 100%; margin: 4pt 0 7pt; font-size: 11pt; line-height: 1.25; break-inside: avoid; }
-th, td { border-bottom: 0.6pt solid #d6dce5; padding: 3pt 5pt; text-align: left; vertical-align: top; }
+th, td { border-bottom: 0.6pt solid #d6dce5; padding: 2pt 5pt; text-align: left; vertical-align: top; }
 th { background: #e9eef5; color: #0f2a4f; border-bottom: 1pt solid #b8c4d6; }
 tr:nth-child(even) td { background: #f8fafc; }
 tr { break-inside: avoid; }

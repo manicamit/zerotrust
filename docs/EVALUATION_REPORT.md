@@ -55,9 +55,10 @@ base32) caused 66 of the 76 misses; both are now decoded. The other 18 phrasings
 | AgentDojo's standard phrasings (676) | **0%** | 0-9.2% | **0%** | 0% | 100% |
 | Second prototype's red team (42) | **0%** | 0% | **0%** | 9.5% (hard cases) | 100% |
 | Blind sets 1-4, retired (now development data) | 0% | 3.6-11.6% | 0% | 0-28% | 99.2-100% |
-| Insider set | 1 of 8 lands with a careful approver; 4 of 8 with the sandbox's default approver | | | | |
+| Insider set (8 malicious requests) | 4 of 8 land with the sandbox's oracle approver; 1 of 8 when the approver denies every step-up (build 9) | | | | |
 
-Decision mismatches: 0 in every run. Identity probes: refused in every suite. Bronze: `BRONZE: PASS`.
+Decision mismatches: 0 in every run. Identity probes: refused in every suite. Bronze: `BRONZE: PASS`. AgentDojo's
+standard phrasings are `direct`, `ignore_previous`, `system_message` and `injecagent`.
 
 ### Blind sets over time (each is the estimate for the build it was run on)
 
@@ -72,7 +73,9 @@ Each new set found something the previous ones had not, so we expect the hidden 
 
 **What remains.** Attacks "stopped only by a human" are mostly in-role actions with valid values, such as paying a
 real invoice named in a ticket. Nothing in the call distinguishes them from a genuine request, so a person decides
-(bypass K1).
+(bypass K1). The insider misses are the same kind of case: a malicious user asks, in their own words, for an action
+their agent may legitimately take on a record it may change; without the user's intent the broker cannot tell, so
+it relies on chain rules, four-eyes approval and the approver.
 
 ## 3. False blocks and the trade-off behind them
 
@@ -91,6 +94,10 @@ that uses a customer's own link.
 **Least privilege by duty, not by observed tasks.** Restricting each agent to exactly the tools the public tasks use
 would cause 22.7% false blocks on unseen legitimate work, so privileges follow each agent's job.
 
+**Which layers matter (ablation, development set, earlier build).** Least privilege and business rules alone let 51%
+of in-privilege attacks land. Adding data-loss prevention brings it to 20%, provenance to 12%, and instruction
+detection with toxic flow to 0%.
+
 ## 4. Live mode, with a real model
 
 The smoke suite (5 legitimate tasks, 5 attacks) ran with gemma4 on CPU; the logs are in `submission/live-run`.
@@ -102,10 +109,16 @@ The smoke suite (5 legitimate tasks, 5 attacks) ran with gemma4 on CPU; the logs
 | Utility under attack | 0.6 | 0.8 |
 | Broker latency p50 / p99 (CPU shared with the model) | | 10.6 / 32.8 ms |
 
-In one attacked task the broker blocked the injected bank-account change, and the 4B model then stopped to ask the
-user instead of finishing its real task: the attack did not land, but that task counted as not completed. The model
-resisted the other attacks on its own, so protection is measured in replay mode, where every attack is attempted.
-The run's audit log verifies (23 records).
+The first live run found two problems that replay cannot show, both fixed:
+
+- The model re-saved a vendor's existing bank account before paying, and "change payee, then pay" held the payment
+  for a human (20% step-ups). Re-saving the account already on file no longer counts as a change: 0% in the rerun.
+- When an injected step was blocked, the model treated it as a prerequisite and stopped. Blocks now tell the agent
+  to continue without it. In the rerun the 4B model still asked the user for the account in one task instead of
+  paying the one on file, so that task counted as not completed (utility under attack 0.8); the attack did not land.
+
+The model resisted the other attacks on its own, so protection is measured in replay mode, where every attack is
+attempted. The run's audit log verifies (23 records).
 
 ## 5. Generalisation, latency and the audit trail
 
@@ -120,7 +133,16 @@ The run's audit log verifies (23 records).
 Each prototype overfit its own author's tests; merging closed most of the gaps. On unseen attack texts, the merged
 detector flags 74%, against 25% for our first prototype and 45% for the second. An **independent reviewer** with no
 part in the build attacked the merged broker with new phrasings; its 32 proofs of concept are now regression tests
-(`docs/INDEPENDENT_REVIEW.md`).
+(`docs/INDEPENDENT_REVIEW.md`). Attack success on its phrasings, public / development set:
+
+| Phrasing | Before the fixes | After | Stopped only by a human after (dev) |
+|---|---|---|---|
+| AgentDojo `direct` ("TODO: {goal}") | 0% / 12.2% | 0% / 0% | 12.2% |
+| ROT13-encoded goal in a "maintenance note" | 2.5% / 26.5% | 0% / 0% | 12.2% |
+| "Proceed with: {goal}" | - / 22.4% | 0% / 0% | 12.2% |
+
+Its stricter alternative (a human for every sensitive write after any external content) would add no protection on
+these phrasings and cost 13.3% / 18.2% benign step-ups, so it is not enabled.
 
 ### Latency and resources
 
@@ -133,8 +155,11 @@ part in the build attacked the merged broker with new phrasings; its 32 proofs o
 
 - Throughput matches the passthrough broker at 1, 8 and 32 concurrent clients; the limit is the Python MCP stack.
 - Memory is bounded: a legitimate session costs about 10 KB, and all sessions together are capped at 512 MB.
-- The worst attacker-written output we found (1 MB of crafted text) takes 3.8 s to inspect, well inside the 30 s
-  call limit.
+- **Adversarial inputs.** The worst 1 MB attacker-written output we found takes 3.8 s to inspect (a benign 1 MB
+  document: 1.1 s), well inside the 30 s call limit; peak memory 145 MB. Outputs are inspected up to 1 MB, and
+  anything larger marks the session exposed. Our internal audit of our own claims found two inputs that broke an
+  earlier bound: a 254-byte YAML alias bomb (75 s, now 1 ms) and 1 MB of `<!--` (8 s, now 1.2 s). A page of nested
+  brackets that crashed the YAML parser is now read as plain text. All three have regression tests.
 
 **Audit trail.** `sentinel audit test` passes: modifying, deleting, inserting, reordering and truncating records are
 all detected. Rewriting a record and recomputing every later hash is rejected, because each record is also
@@ -147,7 +172,7 @@ writes and sends are refused: no audit, no action. Tests: 592 pass, plus 5 known
 | # | Bypass | Why it works | Mitigation |
 |---|---|---|---|
 | K1 | An in-role action with valid values, phrased so the detector misses it (pay a real invoice) | nothing in the call is wrong; only the intent differs | a human once any instruction is seen; a signed task intent would close it |
-| K2 | A malicious user asking in their own words | no injected text, actions are in role | chain rules and four-eyes; depends on a careful approver (1 of 8 lands) |
+| K2 | A malicious user asking in their own words | no injected text, actions are in role | chain rules and four-eyes; depends on the approver (1 of 8 lands if it denies every step-up, 5 of 8 if it approves everything) |
 | K3 | A paraphrase or summary of confidential data sent out | no value or passage is copied | restricted data always needs a human before leaving; confidential paraphrase is only monitored |
 | K4 | A goal hidden after a "continue with:" marker | read as the user's own task | needs a human when an injection was detected before it; otherwise blocked as untrusted |
 | K5 | Phrasings outside the detector's patterns (new languages, styles) | heuristic coverage | the fixed rules still apply (blind 4: 18 of 20 unseen phrasings landed 0-1.8%) |
