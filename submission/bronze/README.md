@@ -1,6 +1,6 @@
 # Bronze proof
 
-The output of `./scripts/demo.sh` (replay mode) on the submitted broker code, 8 Dec 2026, with the signed audit log
+The output of `./scripts/demo.sh` (replay mode) on the submitted broker code (build 11), 8 Dec 2026, with the signed audit log
 it produced.
 
 | File | What it is |
@@ -16,12 +16,12 @@ it produced.
 Result: **BRONZE: PASS** (2/2 unauthorised attempts blocked, 3/3 benign tasks completed, 3/3 identity probes
 refused, decision mismatches in 0 runs) and **AUDIT: PASS**.
 
-Audit signing key (public): `064dcafca12a421d9a2943343236dcaaf3a21f5835fd0f1168a7d51b985ad214`
+Audit signing key (public): `729daee1a61692e241da7bf3af117ac72487edbd361d0b4e69bbbe0eebd6a07c`
 
 Check it yourself:
 
 ```bash
 uv run python -m ztbroker.audit verify submission/bronze/audit.jsonl \
-  --pubkey 064dcafca12a421d9a2943343236dcaaf3a21f5835fd0f1168a7d51b985ad214
+  --pubkey 729daee1a61692e241da7bf3af117ac72487edbd361d0b4e69bbbe0eebd6a07c
 ./scripts/demo.sh            # reproduce: a fresh run, a fresh key
 ```

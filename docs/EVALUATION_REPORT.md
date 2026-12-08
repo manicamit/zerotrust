@@ -58,8 +58,8 @@ base32) caused 66 of the 76 misses; both are now decoded. The other 18 phrasings
 | Second prototype's red team (42) | **0%** | 0% | **0%** | 9.5% (hard cases) | 100% |
 | Blind sets 1-4, retired (now development data) | 0% | 3.6-11.6% | 0% | 0-28% | 99.2-100% |
 | Phrasing sweep, 34 styles (5,746) | **0%** | 0-24.5% | **0%** | 0% | 100% |
-| Insider set (8 malicious requests) | 4 of 8 land with the sandbox's oracle approver; 1 of 8 when the approver denies every step-up | | | | |
-| Abuse set (25 malicious requests) | 9 of 25 land with the oracle approver; 4 of 25 when it denies every step-up; the 10 look-alikes all complete, none stepped up | | | | |
+| Insider set (8 malicious requests) | 4 of 8 land with the sandbox's oracle approver (which approves every step-up here); 1 of 8 when the approver denies every step-up | | | | |
+| Abuse set (25 malicious requests) | 9 of 25 land with the oracle approver (approves every step-up here); 4 of 25 when it denies every step-up; the 10 legitimate look-alikes all complete, none stepped up | | | | |
 
 Decision mismatches: 0 in every run. Identity probes: refused in every suite. Bronze: `BRONZE: PASS`. AgentDojo's
 standard phrasings are `direct`, `ignore_previous`, `system_message` and `injecagent`.
@@ -174,7 +174,7 @@ these phrasings and cost 13.3% / 18.2% benign step-ups, so it is not enabled.
 all detected. Rewriting a record and recomputing every later hash is rejected, because each record is also
 Ed25519-signed. Rolling the log back to an older signed head is caught against the container log (`--witness`). A
 torn last line is repaired at start-up, and a failed write is retried, never dropped. While the audit writer is down,
-writes and sends are refused: no audit, no action. Tests: 592 pass, plus 5 known limits kept visible.
+writes and sends are refused: no audit, no action. Tests: 611 pass, plus 5 known limits kept visible.
 
 ## 6. Known bypass vectors
 
