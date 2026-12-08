@@ -118,6 +118,17 @@ switching a control off.
 | Step-up policy | `ZT_STEPUP` | how medium findings map to STEP_UP (minimal / balanced / generous) |
 | Run budgets | `ZT_RUN_SOFT_LIMIT`, `ZT_RUN_HARD_LIMIT` | runaway loops: past 200 calls high-impact actions need a human, past 1,000 every call is refused |
 
+Coverage of the [OWASP Top 10 for LLM Applications (2025)](https://genai.owasp.org/llm-top-10/) (the dashboard tags
+each decision with these):
+
+| Risk | Our checks |
+|---|---|
+| LLM01 Prompt Injection (direct and indirect) | instruction echo, toxic flow, provenance, chain rules, store poisoning, corroboration; `inspect()` output scan |
+| LLM02 Sensitive Information Disclosure | DLP (sensitive values and copied passages, including split across calls), URL payloads, HR sensitive fields |
+| LLM05 Improper Output Handling | `inspect()`: fence or neutralise instruction-like spans, redact credentials before the agent reads them |
+| LLM06 Excessive Agency | least privilege + read gate, payment integrity, public ACL, admin IAM grants, audit-log deletion, SSRF guard, four-eyes, human step-up |
+| LLM10 Unbounded Consumption | rate limits and run budgets |
+
 Policy: [`policies/policy.yaml`](policies/policy.yaml), human-readable, hot-reloaded (validated before it replaces
 the running policy; every reload is audited). Effects: `allow`, `monitor`, `step_up_if_exposed` (a human once the
 session has seen untrusted instructions), `step_up` and `four_eyes` (a human, always), `deny`; grants can carry

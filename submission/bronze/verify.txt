@@ -1,0 +1,1 @@
+OK: 12 records, chain and signatures valid, head anchored, keys from the .pub sidecar (not pinned)

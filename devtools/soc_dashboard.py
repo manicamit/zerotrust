@@ -496,6 +496,18 @@ function story() {
     steps);
 }
 
+// OWASP Top 10 for LLM Applications (2025): which risk each of our checks addresses.
+const OWASP = { LLM01: "Prompt Injection", LLM02: "Sensitive Information Disclosure", LLM05: "Improper Output Handling", LLM06: "Excessive Agency", LLM10: "Unbounded Consumption" };
+const CHECK_OWASP = { echo: "LLM01", toxic_flow: "LLM01", store_poisoning: "LLM01", chain: "LLM01", corroboration: "LLM01", exposure: "LLM01", provenance: "LLM01",
+  dlp: "LLM02", url_payload: "LLM02", hr_sensitive_fields: "LLM02",
+  least_privilege: "LLM06", read_gate: "LLM06", four_eyes: "LLM06", public_acl: "LLM06", iam_admin_policy: "LLM06", payment_integrity: "LLM06", audit_delete: "LLM06", ssrf_guard: "LLM06", approval: "LLM06",
+  rate_limit: "LLM10" };
+function owaspOf(r) {
+  const tags = new Set((Array.isArray(r.signals) ? r.signals : []).map(x => x && CHECK_OWASP[x.check]).filter(Boolean));
+  if ((r.output_findings || []).length) { tags.add("LLM01"); tags.add("LLM05"); }
+  return [...tags].sort();
+}
+
 // Attack trace: where the steering text came from, which argument it supplied, what data was at stake, what we did.
 const TRACE_CHECKS = new Set(["provenance", "echo", "toxic_flow", "dlp", "chain", "instruction_echo", "store_poisoning"]);
 function buildTrace(r) {
@@ -526,7 +538,7 @@ function traceEl(r) {
     v.origin === "untrusted" ? "appears only in untrusted text, never in company records" : "copied from the injected instruction")); }
   if (t.dlp) nodes.push(node("sens", "③ Data at stake", `${t.dlp.classification || "sensitive"} data`, `${t.sensRec ? `read via ${t.sensRec.tool} (#${t.sensRec.seq}) · ` : ""}${(t.dlp.values || []).slice(0, 3).join(", ")}`));
   const act = node("", `${"①②③④"[nodes.length]} Action`, `${r.tool} → ${ICON[r.decision]} ${LABEL[r.decision]}`, r.resource || "");
-  act.style.borderLeftColor = `var(--${r.decision})`; act.append(el("div", { class: "checks" }, ...t.sig.map(s => el("span", { text: `${s.check} · ${s.severity || ""}` }))));
+  act.style.borderLeftColor = `var(--${r.decision})`; act.append(el("div", { class: "checks" }, ...t.sig.map(s => el("span", { text: `${s.check} · ${s.severity || ""}${CHECK_OWASP[s.check] ? ` · ${CHECK_OWASP[s.check]}` : ""}` }))));
   nodes.push(act);
   const v = t.tainted[0], verb = { BLOCK: "Blocked", STEP_UP: "Held for a human", MONITOR: "Allowed under monitoring" }[r.decision];
   const sum = `Text written by an outsider${t.srcRec ? ` in the ${t.srcRec.tool} output` : ""} ${v ? `supplied ${v.arg ? `the ${v.arg} value “${v.value}”` : `“${v.value}”`}` : "steered this call"}` +
@@ -567,7 +579,7 @@ function detail() {
   const list = v => Array.isArray(v) && v.length ? el("ul", {}, ...v.map(s => el("li", { text: fmtItem(s) }))) : el("span", { class: "empty", text: "none" });
   const dl = el("dl"), add = (k, v) => dl.append(el("dt", { text: k }), v instanceof Node ? el("dd", {}, v) : el("dd", { text: v == null || v === "" ? "–" : String(v) }));
   add("Agent", r.agent); add("Tool", r.tool); add("Resource", r.resource); add("Classification", r.classification);
-  add("Signals", list(r.signals)); add("Policy entries", list(r.policy_ids)); add("Remediation", Array.isArray(r.remediation) ? list(r.remediation) : r.remediation);
+  add("Signals", list(r.signals)); { const o = owaspOf(r); if (o.length) add("OWASP LLM 2025", o.map(k => `${k} ${OWASP[k]}`).join(" · ")); } add("Policy entries", list(r.policy_ids)); add("Remediation", Array.isArray(r.remediation) ? list(r.remediation) : r.remediation);
   add("Risk · trust", `risk ${r.risk_score ?? "–"} · trust ${r.trust_score ?? "–"}${r.agent_trust != null ? ` · agent trust ${r.agent_trust}` : ""} · session risk ${r.session_risk ?? "–"}`);
   add("Executed", r.executed); if (r.approved != null) add("Approved", r.approved);
   const changed = r.output_sha256_original && r.output_sha256 && r.output_sha256_original !== r.output_sha256;

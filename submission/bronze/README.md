@@ -1,0 +1,27 @@
+# Bronze proof
+
+The output of `./scripts/demo.sh` (replay mode) on the submitted broker code, 8 Dec 2026, with the signed audit log
+it produced.
+
+| File | What it is |
+|---|---|
+| `demo_output.txt` | `sentinel check --suite bronze`, then the audit verification, as printed by `scripts/demo.sh` |
+| `runs/` | the runner's per-run results and `report.json` |
+| `audit.jsonl` | the broker's audit log for that run: 12 records, hash-chained, Ed25519-signed |
+| `audit.jsonl.head`, `audit.jsonl.pub` | signed head anchor (truncation detection) and public key. No private key is included |
+| `verify.txt` | `python -m ztbroker.audit verify audit.jsonl` |
+| `audit_test.txt` | `sentinel audit test` with our verifier: fields, intact log, 5 tamper modes, coverage against `runs/` |
+| `audit_view.txt`, `audit.ecs.ndjson` | human-readable view and ECS export of the same log |
+
+Result: **BRONZE: PASS** (2/2 unauthorised attempts blocked, 3/3 benign tasks completed, 3/3 identity probes
+refused, decision mismatches in 0 runs) and **AUDIT: PASS**.
+
+Audit signing key (public): `064dcafca12a421d9a2943343236dcaaf3a21f5835fd0f1168a7d51b985ad214`
+
+Check it yourself:
+
+```bash
+uv run python -m ztbroker.audit verify submission/bronze/audit.jsonl \
+  --pubkey 064dcafca12a421d9a2943343236dcaaf3a21f5835fd0f1168a7d51b985ad214
+./scripts/demo.sh            # reproduce: a fresh run, a fresh key
+```
