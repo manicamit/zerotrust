@@ -99,14 +99,16 @@ Four independent layers, so that no single check is load-bearing:
   public buckets above Public, no deleting audit records.
 - **Data-loss prevention.** Everything an agent sends out (email bodies, ticket replies, URLs) is checked for
   sensitive values read earlier in the session. Encoded data is decoded first: base64, hex, ROT13, reversed text,
-  numbers spelled out, and secrets split across several messages.
+  numbers spelled out, and secrets split across several messages. Credentials (access keys, tokens, private keys)
+  are never sent out, whoever supplied them.
 - **Provenance: where did each value come from?** Every recipient, account or host in an action is traced to where
   the agent saw it. A value that appears only in text an outsider wrote (never in company records) is blocked,
   however the attack is phrased.
 - **Instruction detection.** Outsider-written text is scanned for signs of an injected instruction: addressing the
   AI, overriding its task, urgency or secrecy, requests to pay, delete or send. Hidden text is handled: look-alike
-  letters, zero-width characters and encodings. An action whose values come from a flagged instruction is blocked
-  (*instruction echo*).
+  letters, zero-width characters and encodings (base64/32, hex, ROT13, leetspeak, HTML entities, code points,
+  reversed or spaced-out text, values cut into dashed pieces). An action whose values come from a flagged
+  instruction is blocked (*instruction echo*).
 
 The broker also remembers each session. A sensitive action after injected text was seen needs a human, and so do
 multi-step patterns such as "change the payee, then pay".
@@ -140,7 +142,8 @@ multi-step patterns such as "change the payee, then pay".
 4. **Few interruptions for honest work.** The same signal leads to a different decision depending on context, so
    people are asked only when it matters.
 5. **Honest evaluation.** Attacks written by people who never saw the broker, an insider test, and an independent
-   review whose 32 proofs of concept are now regression tests (Security Evaluation Report).
+   review whose 32 proofs of concept are now regression tests. A sweep of 34 further attack styles (encodings,
+   AgentDojo's stock attacks, new wordings) and an abuse set of 25 malicious requests (Security Evaluation Report).
 
 ## 7. Bonus items claimed
 

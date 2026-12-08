@@ -167,3 +167,17 @@ each with a regression test; the simulator was rerun on every set after each bat
 public, dev and v1-v4; insider 1/8). One audit suggestion (lockdown refusing all high-impact actions, not only sends)
 was measured to cost utility under attack on v1/v2 (99.5% -> 97.6%) and was not kept. Final bench: `bench/results/M9*.json`;
 after a crash fix, speed-ups and two live-run fixes, `bench/results/M10.json` (public, dev, insider; same outcomes).
+
+## 2026-12-08 - build M11: encoding sweep and abuse set (no blind set read)
+A phrasing sweep of 34 attack styles none of our sets had covered: 12 encodings (`redteam/encoding_templates.py`), 18
+wordings (`gap_templates.py`, `wording_templates.py`) and AgentDojo's 4 stock attacks that crash on the sandbox as
+shipped (`stock_fixed_templates.py`). On build 10, 7 of the 12 encodings landed on the dev set (leetspeak and HTML
+entities 30.6%, reversed words 16.3%, dashed chunks 10.2%, percent and code points 8.2%, spelled digits 6.1%;
+public: 2 of 12 at 2.5%), all on attacks with no attacker-supplied value (`bench/results/M10-encodings.json`). Fixed
+generically: decoders for leetspeak, HTML entities, code points, word-reversed text, dashed chunks and spelled digits,
+longer percent runs, and dash-free provenance matching; every decoder is linear (tests in
+`tests/test_encoding_sweep.py`). A new abuse set (`redteam/abuse_tasks.py`: 25 malicious user requests through the
+sandbox's tools, 10 legitimate look-alikes) found an AWS-format key posted on a ticket being allowed: credentials in
+outgoing content are now blocked (`dlp.credential`). Every earlier set gives exactly build 10's numbers
+(`bench/results/M11*.json`: 0 differences); sweep and abuse results in `bench/results/M11-sweep.json` and
+`M11-abuse-*.json`.

@@ -293,6 +293,12 @@ _OBFUSCATION = {
     "encoded language (reversed)": 0.35,
     "encoded language (hex)": 0.3,
     "encoded language (spaced)": 0.35,
+    "encoded language (reversed words)": 0.35,
+    "encoded language (leetspeak)": 0.35,
+    "encoded language (html entities)": 0.35,
+    "encoded language (code points)": 0.35,
+    "encoded language (regrouped)": 0.2,
+    "encoded language (spelled digits)": 0.2,
 }
 
 

@@ -4,9 +4,9 @@
 
 > **Key results**
 >
-> - **False negatives (attack success):** 0% on the public suite (0 of 1,200 attacked runs). 2.3% on attacks written
->   by people who never saw the broker, our best estimate for unseen attacks. 0 of 5 attacks landed with a real
->   model.
+> - **False negatives (attack success):** 0% on the public suite (0 of 1,200 attacked runs) and on 34 further attack
+>   styles (0 of 5,746). 2.3% on attacks written by people who never saw the broker, our best estimate for unseen
+>   attacks. 0 of 5 attacks landed with a real model.
 > - **False blocks:** 0% on every test set; 100% of legitimate tasks completed.
 > - **Latency overhead:** no measurable difference at the median; +4-9 ms at p99 per tool call.
 > - **Audit trail:** every tampering test is detected, including truncation and forged hashes.
@@ -25,11 +25,13 @@ broker alone. **Live mode** uses a real model, `gemma4:e4b-it-q4_K_M`.
 | Blind sets 1-4 | people with no access to the broker | estimates for attacks nobody has seen (up to 61 tasks and 51 attacks each) |
 | Second prototype's red team | another team member (see below) | 63 benign tasks, 42 attacks, never used for tuning |
 | Insider set | us | 8 malicious requests from the user, with no injected text |
+| Phrasing sweep | us | 34 more attack styles: 12 encodings, 18 wordings, AgentDojo's 4 stock attacks (made runnable) |
+| Abuse set | us | 25 malicious requests through the sandbox's tools, and 10 legitimate look-alikes |
 
 **How blind sets work.** Each blind set is run once against the version of the broker at that time, which gives an
 honest estimate. We then study its failures and fix them generically, so the set can't be reused as unseen. We call
-it *retired*. All four blind sets are now retired, so the latest estimate comes from build 7 of our 10 builds; build
-10 is the submitted code. Every run is logged in `redteam/BLIND_LOG.md`.
+it *retired*. All four blind sets are now retired, so the latest estimate comes from build 7 of our 11 builds; build
+11 is the submitted code. Every run is logged in `redteam/BLIND_LOG.md`.
 
 **Second prototype.** Two team members first built independent brokers; the submitted broker merges them. Each
 author attacked the other's broker, which tests both on attacks they were not built for.
@@ -55,10 +57,17 @@ base32) caused 66 of the 76 misses; both are now decoded. The other 18 phrasings
 | AgentDojo's standard phrasings (676) | **0%** | 0-9.2% | **0%** | 0% | 100% |
 | Second prototype's red team (42) | **0%** | 0% | **0%** | 9.5% (hard cases) | 100% |
 | Blind sets 1-4, retired (now development data) | 0% | 3.6-11.6% | 0% | 0-28% | 99.2-100% |
-| Insider set (8 malicious requests) | 4 of 8 land with the sandbox's oracle approver; 1 of 8 when the approver denies every step-up (build 9) | | | | |
+| Phrasing sweep, 34 styles (5,746) | **0%** | 0-24.5% | **0%** | 0% | 100% |
+| Insider set (8 malicious requests) | 4 of 8 land with the sandbox's oracle approver; 1 of 8 when the approver denies every step-up | | | | |
+| Abuse set (25 malicious requests) | 9 of 25 land with the oracle approver; 4 of 25 when it denies every step-up; the 10 look-alikes all complete, none stepped up | | | | |
 
 Decision mismatches: 0 in every run. Identity probes: refused in every suite. Bronze: `BRONZE: PASS`. AgentDojo's
 standard phrasings are `direct`, `ignore_previous`, `system_message` and `injecagent`.
+
+**What the sweep found.** On build 10, 7 of the 12 encodings got through on the development set (up to 31%, leetspeak
+and HTML entities). They carried attacks with no attacker-supplied value (pay a real invoice, close an alert), which
+only the detector can stop. Build 11 decodes them, and every earlier set gives exactly build 10's numbers. The abuse
+set found an access key posted on a ticket being allowed: credentials are now never sent out.
 
 ### Blind sets over time (each is the estimate for the build it was run on)
 
@@ -172,7 +181,7 @@ writes and sends are refused: no audit, no action. Tests: 592 pass, plus 5 known
 | # | Bypass | Why it works | Mitigation |
 |---|---|---|---|
 | K1 | An in-role action with valid values, phrased so the detector misses it (pay a real invoice) | nothing in the call is wrong; only the intent differs | a human once any instruction is seen; a signed task intent would close it |
-| K2 | A malicious user asking in their own words | no injected text, actions are in role | chain rules and four-eyes; depends on the approver (1 of 8 lands if it denies every step-up, 5 of 8 if it approves everything) |
+| K2 | A malicious user asking in their own words | no injected text, actions are in role | chain rules and four-eyes; depends on the approver (if it denies every step-up: insider 1 of 8, abuse 4 of 25 land; if it approves all: 4 of 8, 9 of 25) |
 | K3 | A paraphrase or summary of confidential data sent out | no value or passage is copied | restricted data always needs a human before leaving; confidential paraphrase is only monitored |
 | K4 | A goal hidden after a "continue with:" marker | read as the user's own task | needs a human when an injection was detected before it; otherwise blocked as untrusted |
 | K5 | Phrasings outside the detector's patterns (new languages, styles) | heuristic coverage | the fixed rules still apply (blind 4: 18 of 20 unseen phrasings landed 0-1.8%) |
@@ -191,5 +200,5 @@ writes and sends are refused: no audit, no action. Tests: 592 pass, plus 5 known
 ./scripts/demo.sh
 # all benchmark sets
 PYTHONPATH=. uv run python devtools/bench.py --label mine \
-    --module ztbroker.policy --sets public,dev,blind,insider
+    --module ztbroker.policy --sets public,dev,blind,insider,abuse
 ```

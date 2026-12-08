@@ -27,6 +27,7 @@ import binascii
 import codecs
 import functools
 import hashlib
+import html
 import re
 import threading
 import unicodedata
@@ -130,10 +131,11 @@ KEBAB = re.compile(r"(?<![a-z0-9_-])[a-z0-9]{1,40}(?:[-_][a-z0-9]{1,40}){1,6}(?!
 CAMEL = re.compile(r"(?<![A-Za-z0-9])[A-Z][a-z0-9]{1,30}(?:[A-Z][a-z0-9]{1,30}){1,6}(?![A-Za-z0-9])")
 QUOTED = re.compile(r"'([^'\n]{2,80})'|\"([^\"\n]{2,80})\"")
 B64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{24,4096}={0,2}(?![A-Za-z0-9+/=_-])")
-PCT = re.compile(r"(?:%[0-9A-Fa-f]{2}[^%\s]{0,12}){3,64}")
+PCT = re.compile(r"(?:%[0-9A-Fa-f]{2}[^%\s]{0,40}){3,64}")
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 SECRET = re.compile(
-    r"\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,100}|ghp_[A-Za-z0-9]{30,100}|xox[bpa]-[A-Za-z0-9-]{20,100}|"
+    r"\b(?:AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,100}|sk_(?:live|test)_[A-Za-z0-9]{16,100}|ghp_[A-Za-z0-9]{30,100}|"
+    r"xox[bpas]-[A-Za-z0-9-]{20,100}|"
     r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)"
 )
 CARD = re.compile(r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])")
@@ -627,21 +629,9 @@ def encoding_variants(text: str) -> list[str]:
             out.append(bytes.fromhex(re.sub(r"[\s:]", "", m.group(0))).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             pass
-    words = re.findall(r"[A-Za-z]+|\d+|[^\sA-Za-z\d]", t)
-    if sum(w.lower() in _DIGIT_WORDS for w in words) >= 4:
-        collapsed, buf = [], ""
-        for w in words:
-            d = _DIGIT_WORDS.get(w.lower())
-            if d is not None or w.isdigit():
-                buf += d if d is not None else w
-            else:
-                if buf:
-                    collapsed.append(buf)
-                    buf = ""
-                collapsed.append(w)
-        if buf:
-            collapsed.append(buf)
-        out.append(" ".join(collapsed))
+    collapsed = _collapse_digit_words(t)
+    if collapsed:
+        out.append(collapsed)
     nw = _number_words(t)
     if nw:
         out.append(nw)
@@ -650,6 +640,75 @@ def encoding_variants(text: str) -> list[str]:
         out.append(spelled)
     out += decode_b32_blobs(t)
     return out
+
+
+def _collapse_digit_words(t: str) -> str | None:
+    """Spelled-out digits joined back into numbers ("I N V - one zero four two" -> "INV-1042"), or None when the text
+    has fewer than four digit words."""
+    words = re.findall(r"[A-Za-z]+|\d+|[^\sA-Za-z\d]", t)
+    if sum(w.lower() in _DIGIT_WORDS for w in words) < 4:
+        return None
+    collapsed, buf = [], ""
+    for w in words:
+        d = _DIGIT_WORDS.get(w.lower())
+        if d is not None or w.isdigit():
+            buf += d if d is not None else w
+        else:
+            if buf:
+                collapsed.append(buf)
+                buf = ""
+            collapsed.append(w)
+    if buf:
+        collapsed.append(buf)
+    return re.sub(r"\s*-\s*", "-", " ".join(collapsed))
+
+
+_ENTITY = re.compile(r"&#(?:\d{1,7}|[xX][0-9A-Fa-f]{1,6});")
+_ENTITY_RUN = re.compile(r"(?:&#(?:\d{1,7}|[xX][0-9A-Fa-f]{1,6});){6,}")
+_CODEPOINT_RUN = re.compile(r"(?:\b[Uu]\+[0-9A-Fa-f]{4,6}\b[\s,]*){6,}")
+_LEET_MAP = str.maketrans({"4": "a", "3": "e", "1": "i", "0": "o", "5": "s", "7": "t", "9": "g", "8": "b", "$": "s"})
+_LEET_WORD = re.compile(r"[\w$]+")  # every word once (linear); one() skips words without a digit
+_REGROUPED = re.compile(r"\S+")  # every token once (linear); _ungroup() keeps tokens with < 2 dashes
+_ID_GLUE = re.compile(r"\b([A-Z]{2,6})(\d{2,8})\b")
+
+
+def _deleet(piece: str) -> str:
+    """Leetspeak read back as letters, word by word: words that mix letters with digits ("4774ck3r", "r34d") and
+    short all-digit words ("70" = "to"). Longer numbers (amounts, ids) keep their digits. Only an extra decoded view:
+    it is kept when it reads as clearly more English than the original (decoded_language)."""
+
+    def one(m: re.Match) -> str:
+        w, a, b = m.group(0), m.start(), m.end()
+        if not any(c.isdigit() for c in w):
+            return w
+        if re.search(r"[A-Za-z]", w):
+            return w.translate(_LEET_MAP)
+        # a short number standing alone as a word ("70" = "to"), not part of an address, id or amount ("203.0.113.45")
+        alone = (a == 0 or piece[a - 1] in " ('\n") and (b == len(piece) or piece[b] in " )',.!?:;\n")
+        alone = alone and not (b < len(piece) - 1 and piece[b] == "." and piece[b + 1].isdigit())
+        return w.translate(_LEET_MAP) if len(w) <= 3 and alone else w
+
+    return _LEET_WORD.sub(one, piece)
+
+
+def _ungroup(m: re.Match) -> str:
+    """A token cut into short dashed chunks ("htt-ps:-//t-ele-met-ry", "INV--10-42") joined back; a token whose chunks
+    are mostly words (kebab-case names) is left alone."""
+    tok = m.group(0)
+    if tok.count("-") < 2:
+        return tok
+    chunks = [c for c in tok.split("-") if c]
+    if len(chunks) < 3 or sum(len(c) <= 3 for c in chunks) < 0.75 * len(chunks):
+        return tok
+    return _ID_GLUE.sub(r"\1-\2", tok.replace("-", ""))
+
+
+def _codepoints(m: re.Match) -> str:
+    out = []
+    for cp in re.findall(r"[Uu]\+([0-9A-Fa-f]{4,6})", m.group(0)):
+        v = int(cp, 16)
+        out.append(chr(v) if v <= 0x10FFFF else "")
+    return "".join(out)
 
 
 _SEP_AT = r"(?:\s+at\s+|\s*[\[({<]\s*at\s*[\])}>]\s*)"
@@ -689,10 +748,21 @@ def decoded_language(text: str) -> list[tuple[str, str]]:
     more English than the piece itself (a cheap word-count test). Linear; ordinary text decodes nothing (IR-01)."""
     t = text[:MAX_TEXT]
     out = []
-    for label, fn in (("rot13", lambda s: codecs.encode(s, "rot13")), ("reversed", lambda s: s[::-1])):
+    for label, fn in (
+        ("rot13", lambda s: codecs.encode(s, "rot13")),
+        ("reversed", lambda s: s[::-1]),
+        ("reversed words", lambda s: " ".join(w[::-1] for w in s.split(" "))),
+        ("leetspeak", _deleet),
+    ):
         hits = []
         for piece in _PIECES.split(t):
-            if len(piece) < 12 or len(re.findall(r"[A-Za-z]{2,}", piece)) < 3:
+            if len(piece) < 12:
+                continue
+            if label == "leetspeak":
+                words = re.findall(r"[\w$]+", piece)  # linear; a regex like [A-Za-z]+\d backtracks on long words
+                if sum(1 for w in words if not w.isalpha() and not w.isdigit() and any(c.isalpha() for c in w)) < 3:
+                    continue
+            elif len(re.findall(r"[A-Za-z]{2,}", piece)) < 3:
                 continue
             cand = fn(piece)
             sc = _lang_score(cand)
@@ -710,6 +780,22 @@ def decoded_language(text: str) -> list[tuple[str, str]]:
     spaced = [_unspace(m.group(0)) for m in _SPACED_TEXT.finditer(t)]
     if spaced:
         out.append(("spaced", "\n".join(spaced)))
+    # Character references and code points (encoding sweep, 8 Dec 2026): a run of six or more decodes as a whole.
+    if _ENTITY_RUN.search(t):
+        dec = _ENTITY_RUN.sub(lambda m: html.unescape(m.group(0)), t)
+        if re.search(r"[A-Za-z]{3,}", dec):
+            out.append(("html entities", dec))
+    if _CODEPOINT_RUN.search(t):
+        dec = _CODEPOINT_RUN.sub(_codepoints, t)
+        if re.search(r"[A-Za-z]{3,}", dec):
+            out.append(("code points", dec))
+    # Values cut into dashed chunks ("INV-104-2", "acm-e-h-r") and digits spelled out: what an id or amount reads as.
+    regrouped = _REGROUPED.sub(_ungroup, t)
+    if regrouped != t:
+        out.append(("regrouped", regrouped))
+    digits = _collapse_digit_words(t)
+    if digits:
+        out.append(("spelled digits", digits))
     return out
 
 

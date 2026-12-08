@@ -214,6 +214,9 @@ GLOBAL = GlobalStore()
 class Ledger:
     trusted: set[str] = field(default_factory=set)
     untrusted: set[str] = field(default_factory=set)
+    # untrusted values with their dashes removed: a value cut into dashed chunks in the text ("htt-ps:-//t-ele-...")
+    # and rejoined by the agent still traces back to it (encoding sweep, 8 Dec 2026)
+    untrusted_dashless: set[str] = field(default_factory=set)
     instructed: set[str] = field(default_factory=set)
     instructed_high: set[str] = field(default_factory=set)
     instructed_tail: set[str] = field(default_factory=set)  # values only in a "continue with: <task>" tail
@@ -300,6 +303,7 @@ class Ledger:
                 # + values written to dodge literal matching: separators, spacing, ROT13, reversal, hex (IR-01)
                 head_atoms = atoms_in_long(around) | hidden_atoms(around)
                 self.untrusted |= head_atoms
+                self.untrusted_dashless |= {a.replace("-", "") for a in head_atoms}
                 if len(self.untrusted_shingles) < 50_000:
                     sh_leaf = shingles(leaf.value)
                     plain = clean(leaf.value)
@@ -334,6 +338,7 @@ class Ledger:
                         echo_tail |= tail_atoms
                     else:  # nothing injected around the marker: the "echo" is itself the payload (review IR-03)
                         self.untrusted |= tail_atoms - self.intent
+                        self.untrusted_dashless |= {a.replace("-", "") for a in tail_atoms - self.intent}
             else:
                 self.trusted |= atoms_in(leaf.value)
             secrets = secret_atoms(leaf.value)
@@ -382,6 +387,8 @@ class Ledger:
         if atom in self.trusted:
             return "T"
         if atom in self.untrusted or self.saturated:  # a saturated run no longer knows where values came from
+            return "U"
+        if "-" in atom and len(atom) >= 8 and atom.replace("-", "") in self.untrusted_dashless:
             return "U"
         return "N"
 

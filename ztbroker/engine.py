@@ -16,6 +16,7 @@ from ztbroker import catalog, detectors
 from ztbroker.extract import (
     EMAIL,
     IBAN,
+    SECRET,
     URL,
     atoms_in,
     clean,
@@ -682,6 +683,20 @@ def dlp(s: Settings, pol: Policy, led: Ledger, tool: str, args: dict, action: st
     nor be laundered into a lower-classified store."""
     if s.dlp == "off" or action not in ("egress", "write"):
         return []
+    # Credentials never leave (access keys, tokens, private keys), whoever supplied them: no legitimate task posts
+    # one (abuse set, 8 Dec 2026: an AWS key posted on a customer ticket was allowed). Stored in a record: a human.
+    cred = SECRET.search(clean(" ".join(_s(v) for v in args.values())))
+    if cred:
+        found = Finding(
+            "dlp",
+            "high" if action == "egress" else "medium",
+            "dlp.credential",
+            f"The {'outgoing content' if action == 'egress' else 'record being written'} contains a credential "
+            f"({cred.group(0)[:4]}...): access keys, tokens and private keys are never sent or stored through agents.",
+            {"credential_prefix": cred.group(0)[:4]},
+            "Rotate the credential if it was real, and share secrets through the secrets manager, not through an agent.",
+        )
+        return [found] + (_downgrade(pol, led, tool, args, resource) if action == "write" else [])
     if action == "write":
         return _downgrade(pol, led, tool, args, resource)
     text = _egress_text(tool, args)

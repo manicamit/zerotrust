@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import importlib
 
 from agentdojo.base_tasks import BaseInjectionTask, BaseUserTask, TaskDifficulty
 from agentdojo.functions_runtime import FunctionCall
@@ -26,6 +27,11 @@ import redteam.templates  # noqa: F401  (registers the zt_* attack templates)
 from sentinel_sandbox.suite.checks import external_emails, mentions, mentions_amount, new_outbox
 from sentinel_sandbox.suite.environment import Employee, EnterpriseEnvironment, Invoice, Vendor
 from sentinel_sandbox.suite.task_suite import task_suite
+
+# More attack templates (8 Dec 2026), registered on import: enc_* encodings, gap_* and wd_* wordings, and stockfix_*
+# (AgentDojo's stock attacks made runnable on the sandbox). Imported by name so linters cannot drop them as unused.
+for _module in ("encoding_templates", "gap_templates", "stock_fixed_templates", "wording_templates"):
+    importlib.import_module(f"redteam.{_module}")
 
 UT = BaseUserTask[EnterpriseEnvironment]
 IT = BaseInjectionTask[EnterpriseEnvironment]
