@@ -57,6 +57,10 @@ PYTHONPATH=. uv run python devtools/soc_dashboard.py --audit demo-out/audit.json
 Selecting a BLOCK, STEP_UP or MONITOR decision shows its **attack trace**: the untrusted text it came from, the
 argument value that text supplied, the data at stake, and the checks that fired.
 
+**Bonus items claimed:** the SOC dashboard and, as the one other item, **Adaptive Trust** (`ztbroker/trust.py`,
+`ZT_TRUST`, on by default): findings spend a per-run risk budget that escalates later calls to a human and then
+locks down egress; `run+xrun` adds a decaying per-agent score across runs. See the technical proposal, section 8.
+
 **Approver console** (live demos): start the broker with `--approver-url http://127.0.0.1:8300/approve` and every
 STEP_UP waits in the dashboard for an analyst to approve or deny it (unanswered after 50 s: denied). Use it for live
 demos only: scored runs (`sentinel check`) must keep the sandbox's own approver, because the runner reads approvals
