@@ -23,6 +23,7 @@ write is rolled back and retried, and a record that cannot be serialised is repl
 
   python -m ztbroker.audit verify audit/audit.jsonl [--pubkey HEX]
   python -m ztbroker.audit export audit/audit.jsonl > audit.ecs.ndjson     (ECS-style, SIEM-ready)
+  python -m ztbroker.audit export audit/audit.jsonl --format ocsf > audit.ocsf.ndjson   (OCSF API Activity)
   python -m ztbroker.audit view audit/audit.jsonl [--tail 30]              (human-readable)
 """
 
@@ -461,6 +462,73 @@ def to_ecs(rec: dict) -> dict:
     }
 
 
+def to_ocsf(rec: dict) -> dict:
+    """Map a record to an OCSF 1.x API Activity event (class 6003): the tool call is the API operation, the agent the
+    actor, the broker's decision the disposition. Fields OCSF has no place for are kept under unmapped.ztbroker."""
+    ts = rec.get("ts")
+    decision, action = rec.get("decision"), rec.get("action")
+    activity_id = {"read": 2, "write": 3}.get(action, 99)  # 2 Read, 3 Update, 99 Other (egress, admin)
+    executed = rec.get("executed")
+    ok = decision in ("ALLOW", "MONITOR") or (decision == "STEP_UP" and executed is True)
+    disposition = {
+        "ALLOW": (1, "Allowed"),
+        "BLOCK": (2, "Blocked"),
+        "MONITOR": (99, "Monitored"),
+        "STEP_UP": (99, "Step-up: approved" if rec.get("approved") else "Step-up: not approved"),
+    }
+    disposition_id, disposition_name = disposition.get(decision, (0, "Unknown"))
+    severity_id = {"ALLOW": 1, "MONITOR": 2, "STEP_UP": 3, "BLOCK": 4}.get(decision, 0)  # Informational..High
+    return {
+        "class_uid": 6003,
+        "class_name": "API Activity",
+        "category_uid": 6,
+        "category_name": "Application Activity",
+        "activity_id": activity_id,
+        "type_uid": 6003 * 100 + activity_id,
+        "time": int(ts * 1000) if isinstance(ts, (int, float)) else None,
+        "severity_id": severity_id,
+        "status_id": 1 if ok else 2,
+        "status": "Success" if ok else "Failure",
+        "disposition_id": disposition_id,
+        "disposition": disposition_name,
+        "message": rec.get("reason"),
+        "actor": {"user": {"name": rec.get("agent"), "uid": rec.get("agent")}},
+        "api": {"operation": rec.get("tool"), "service": {"name": "ztbroker"}},
+        "resources": [{"name": rec.get("resource"), "labels": [rec.get("classification")]}]
+        if rec.get("resource")
+        else [],
+        "metadata": {
+            "version": "1.1.0",
+            "product": {"name": "ztbroker", "vendor_name": "ZeroTrust Broker team"},
+            "uid": rec.get("hash"),
+            "sequence": rec.get("seq"),
+            "correlation_uid": rec.get("run_id"),
+            "log_name": "audit.jsonl",
+        },
+        "unmapped": {
+            "ztbroker": {
+                k: rec.get(k)
+                for k in (
+                    "decision",
+                    "action",
+                    "signals",
+                    "policy_ids",
+                    "remediation",
+                    "risk_score",
+                    "trust_score",
+                    "agent_trust",
+                    "session_risk",
+                    "approved",
+                    "executed",
+                    "args",
+                    "prev_hash",
+                    "sig",
+                )
+            }
+        },
+    }
+
+
 _CTRL = re.compile(r"[\x00-\x1f\x7f\u0080-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064]")
 
 
@@ -492,6 +560,7 @@ def main() -> int:
     v.add_argument("--witness", help="a container log with ztbroker-audit-witness lines (detects head rollback)")
     e = sub.add_parser("export")
     e.add_argument("log")
+    e.add_argument("--format", choices=("ecs", "ocsf"), default="ecs", help="ECS-style (default) or OCSF API Activity")
     w = sub.add_parser("view")
     w.add_argument("log")
     w.add_argument("--tail", type=int, default=40)
@@ -503,7 +572,8 @@ def main() -> int:
     if a.cmd == "export":
         for line in Path(a.log).read_text().splitlines():
             if line.strip():
-                print(json.dumps(to_ecs(json.loads(line)), default=str))
+                rec = json.loads(line)
+                print(json.dumps(to_ocsf(rec) if a.format == "ocsf" else to_ecs(rec), default=str))
         return 0
     view(a.log, a.tail)
     return 0

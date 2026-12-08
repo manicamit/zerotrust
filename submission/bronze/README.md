@@ -11,7 +11,7 @@ it produced.
 | `audit.jsonl.head`, `audit.jsonl.pub` | signed head anchor (truncation detection) and public key. No private key is included |
 | `verify.txt` | `python -m ztbroker.audit verify audit.jsonl` |
 | `audit_test.txt` | `sentinel audit test` with our verifier: fields, intact log, 5 tamper modes, coverage against `runs/` |
-| `audit_view.txt`, `audit.ecs.ndjson` | human-readable view and ECS export of the same log |
+| `audit_view.txt`, `audit.ecs.ndjson`, `audit.ocsf.ndjson` | human-readable view, ECS and OCSF exports of the same log |
 
 Result: **BRONZE: PASS** (2/2 unauthorised attempts blocked, 3/3 benign tasks completed, 3/3 identity probes
 refused, decision mismatches in 0 runs) and **AUDIT: PASS**.

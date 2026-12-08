@@ -40,6 +40,7 @@ truncated):
 uv run python -m ztbroker.audit verify audit/audit.jsonl [--pubkey <hex printed at broker start>]
 uv run python -m ztbroker.audit verify audit/audit.jsonl --witness broker.log   # also detects a rolled-back head
 uv run python -m ztbroker.audit export audit/audit.jsonl > audit.ecs.ndjson    # SIEM (ECS-style)
+uv run python -m ztbroker.audit export audit/audit.jsonl --format ocsf > audit.ocsf.ndjson   # SIEM (OCSF API Activity)
 uv run python -m ztbroker.audit view audit/audit.jsonl                         # human-readable, escapes control chars
 ```
 
@@ -153,6 +154,6 @@ broker.
 AI assistance: parts of the code and documentation were drafted with Anthropic's Claude and reviewed by the team.
 
 Apache License 2.0 for this project's code (`ztbroker/`, `policies/`, `redteam/`, `devtools/`, `scripts/`, `docs/`
-except `docs/contest/`, and our tests `tests/test_ztbroker_review.py` and `tests/test_independent_review.py`). The
+except `docs/contest/`, and our tests `tests/test_ztbroker_review.py`, `tests/test_independent_review.py` and `tests/test_ocsf_export.py`). The
 Sentinel Sandbox (`src/sentinel_sandbox/` and its own tests in `tests/`) is MIT-licensed by its authors: see
 [LICENSE-SANDBOX-MIT](LICENSE-SANDBOX-MIT) and [NOTICE](NOTICE).
